@@ -17,7 +17,14 @@ from .core import wait_parallel
 
 RELEASE_DIR = paths.RUNTIME_DIR / "deploy-console" / "releases"
 CURRENT_FILE = RELEASE_DIR / "current.json"
-REQUIRED_GATES = ("deploy-console", "manifest", "pr-fast", "main-full", "scene-sit")
+REQUIRED_GATES = (
+    "deploy-console",
+    "manifest",
+    "pr-fast",
+    "scene-full",
+    "scene-sit",
+    "scene-release",
+)
 APPLICATION_SERVICES = (
     "im-server",
     "im-api-server",

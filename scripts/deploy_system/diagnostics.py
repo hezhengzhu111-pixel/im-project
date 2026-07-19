@@ -46,8 +46,9 @@ def diagnose() -> dict[str, Any]:
         "deployConsoleGate": gates.get("deploy-console", {}).get("passed", False),
         "manifestGate": gates.get("manifest", {}).get("passed", False),
         "prFastGate": gates.get("pr-fast", {}).get("passed", False),
-        "mainFullGate": gates.get("main-full", {}).get("passed", False),
+        "fullGate": gates.get("scene-full", {}).get("passed", False),
         "sitGate": gates.get("scene-sit", {}).get("passed", False),
+        "releaseGate": gates.get("scene-release", {}).get("passed", False),
         "androidProductionSigning": packages["androidSigning"],
         "desktopProductionSigning": packages["windowsSigning"],
         "backupEncryption": secrets["backupEncryption"],
@@ -103,7 +104,14 @@ def _gate_readiness() -> dict[str, dict[str, Any]]:
         check=False,
     )
     commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
-    for name in ("deploy-console", "manifest", "pr-fast", "main-full", "scene-sit"):
+    for name in (
+        "deploy-console",
+        "manifest",
+        "pr-fast",
+        "scene-full",
+        "scene-sit",
+        "scene-release",
+    ):
         path = paths.REPORTS_DIR / "test" / f"test-{name}.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))

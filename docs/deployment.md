@@ -71,6 +71,8 @@ python scripts/imctl.py --profile prod backup verify <backup-id>
 python scripts/imctl.py --profile prod backup restore <backup-id> --yes
 
 python scripts/imctl.py --profile prod release prepare
+# Production release preparation requires current-commit clean reports from
+# deploy-console, manifest, pr-fast, full, sit, and the final release GO/NO-GO gate.
 python scripts/imctl.py --profile prod release deploy <release-id> --yes
 python scripts/imctl.py --profile prod release rollback <release-id> --yes
 python scripts/imctl.py --profile prod release history
