@@ -208,6 +208,10 @@ def main_full_dependency_env() -> dict[str, str]:
     mysql_url = f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db"
     redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
     return {
+        "APP_ENV": "test",
+        "IM_ENV": "test",
+        "IM_VERIFICATION_SMS_WEBHOOK_URL": "",
+        "IM_VERIFICATION_EMAIL_WEBHOOK_URL": "",
         "COMPOSE_PROJECT_NAME": os.environ.get("IM_MAIN_FULL_COMPOSE_PROJECT", "im-main-full-gate"),
         "MYSQL_PORT": mysql_port,
         "REDIS_PORT": redis_port,
@@ -394,6 +398,15 @@ def main_full() -> list:
             [PYTHON, str(TESTS_GATES / "coverage_gate.py")],
             cwd=ROOT,
             timeout=7200,
+        )
+    )
+    results.append(
+        run_step(
+            "Main Full dependencies final cleanup",
+            [*_compose_base(dep_env), "down", "--remove-orphans", "--volumes"],
+            cwd=ROOT,
+            timeout=300,
+            env=dep_env,
         )
     )
     return results
