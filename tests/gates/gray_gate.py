@@ -276,25 +276,36 @@ def dependency_steps(env: dict[str, str]) -> list:
         return init_results
     compose = _compose_base(env)
     results = list(init_results)
-    results.append(
-        run_step(
-            "Main Full dependencies up",
-            [*compose, "up", "-d", "im-mysql", "im-redis"],
-            cwd=ROOT,
-            timeout=600,
-            env=env,
-        )
+    cleanup = run_step(
+        "Main Full dependencies cleanup",
+        [*compose, "down", "--remove-orphans", "--volumes"],
+        cwd=ROOT,
+        timeout=300,
+        env=env,
     )
-    results.append(
-        run_step(
-            "Main Full mysql bootstrap",
-            [PYTHON, str(TESTS_SIT / "sit_mysql_bootstrap.py")],
-            cwd=ROOT,
-            timeout=180,
-            env=env,
-        )
+    results.append(cleanup)
+    if cleanup.status == "FAIL":
+        return results
+    dependencies_up = run_step(
+        "Main Full dependencies up",
+        [*compose, "up", "-d", "im-mysql", "im-redis"],
+        cwd=ROOT,
+        timeout=600,
+        env=env,
     )
-    # Use imctl for migrations (unified entry point)
+    results.append(dependencies_up)
+    if dependencies_up.status == "FAIL":
+        return results
+    bootstrap = run_step(
+        "Main Full mysql bootstrap",
+        [PYTHON, str(TESTS_SIT / "sit_mysql_bootstrap.py")],
+        cwd=ROOT,
+        timeout=180,
+        env=env,
+    )
+    results.append(bootstrap)
+    if bootstrap.status == "FAIL":
+        return results
     results.append(
         run_step(
             "Main Full migrations",
@@ -330,26 +341,36 @@ def main_full() -> list:
         + manifest_fast()
     )
     dep_env = {**env, **main_full_dependency_env()}
-    results.extend(dependency_steps(dep_env))
-    results.append(
-        run_step(
-            "api-server integration tests",
-            [
-                "cargo",
-                "test",
-                "-p",
-                "api-server",
-                "--features",
-                "integration-tests",
-                "--tests",
-                "--",
-                "--test-threads=1",
-            ],
-            cwd=RUST_WORK_DIR,
-            timeout=1800,
-            env=dep_env,
+    dependencies = dependency_steps(dep_env)
+    results.extend(dependencies)
+    if any(result.status == "FAIL" for result in dependencies):
+        results.append(
+            skip_step(
+                "api-server integration tests",
+                "main-full dependencies failed; integration tests were not run",
+                critical=True,
+            )
         )
-    )
+    else:
+        results.append(
+            run_step(
+                "api-server integration tests",
+                [
+                    "cargo",
+                    "test",
+                    "-p",
+                    "api-server",
+                    "--features",
+                    "integration-tests",
+                    "--tests",
+                    "--",
+                    "--test-threads=1",
+                ],
+                cwd=RUST_WORK_DIR,
+                timeout=1800,
+                env=dep_env,
+            )
+        )
     results.append(
         run_step(
             "Coverage gate",
