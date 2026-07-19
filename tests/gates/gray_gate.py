@@ -233,16 +233,13 @@ def main_full_dependency_env() -> dict[str, str]:
 
 
 def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
+    ctx = _get_runtime_context()
     default_mysql_port, default_redis_port, default_api_port = _available_tcp_ports(3)
     mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", default_mysql_port)
     redis_port = os.environ.get("IM_GRAY_REDIS_PORT", default_redis_port)
     api_port = os.environ.get("IM_GRAY_API_PORT", default_api_port)
-    mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD")
-    redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD")
-    if not mysql_password:
-        raise SystemExit("IM_GRAY_MYSQL_ROOT_PASSWORD environment variable is not set")
-    if not redis_password:
-        raise SystemExit("IM_GRAY_REDIS_PASSWORD environment variable is not set")
+    mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD") or ctx.mysql_root_password
+    redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD") or ctx.redis_password
     internal_secret = os.environ.get(
         "IM_GRAY_INTERNAL_SECRET",
         "im-internal-secret-im-internal-secret-im-internal-secret-im",
@@ -451,6 +448,15 @@ def gray_release(base_url: str, db_url: str) -> list:
             ],
             cwd=ROOT,
             timeout=3600,
+            env=gray_env,
+        )
+    )
+    results.append(
+        run_step(
+            "Gray release stack cleanup",
+            [PYTHON, str(ROOT / "scripts" / "imctl.py"), "--profile", "sit", "down"],
+            cwd=ROOT,
+            timeout=600,
             env=gray_env,
         )
     )

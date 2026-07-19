@@ -4,6 +4,7 @@ import socket
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +14,22 @@ import gray_gate  # noqa: E402
 
 
 class GatePortIsolationTests(unittest.TestCase):
+    def test_gray_release_uses_runtime_credentials_without_manual_exports(self) -> None:
+        with patch.dict(
+            gray_gate.os.environ,
+            {
+                "IM_GRAY_MYSQL_ROOT_PASSWORD": "",
+                "IM_GRAY_REDIS_PASSWORD": "",
+            },
+        ):
+            env = gray_gate.gray_release_env(
+                "http://localhost:8082",
+                "mysql://root:ignored@127.0.0.1:3306/service_message_service_db",
+            )
+        self.assertTrue(env["MYSQL_ROOT_PASSWORD"])
+        self.assertTrue(env["REDIS_PASSWORD"])
+        self.assertIn(env["MYSQL_PORT"], env["IM_DB_URL"])
+
     def test_main_full_uses_offline_verification_delivery(self) -> None:
         env = gray_gate.main_full_dependency_env()
         self.assertEqual(env["APP_ENV"], "test")
