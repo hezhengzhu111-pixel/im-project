@@ -451,8 +451,9 @@ async fn test_delete_account_wrong_password() {
 #[tokio::test]
 async fn test_search_by_username() {
     let app = create_test_app().await;
-    let username = unique_username("sa");
-    let user = register_and_login(&app, &username, "Pass1234").await;
+    let (searcher_name, username) = unique_username_pair("sa");
+    let user = register_and_login(&app, &searcher_name, "Pass1234").await;
+    register_and_login(&app, &username, "Pass1234").await;
 
     let resp = get(
         &app,
@@ -465,7 +466,7 @@ async fn test_search_by_username() {
     assert!(!results.is_empty());
     assert!(results
         .iter()
-        .any(|u| u["username"].as_str() == Some(&username)));
+        .any(|u| u["username"].as_str() == Some(username.as_str())));
 }
 
 #[tokio::test]
@@ -480,9 +481,7 @@ async fn test_search_empty_keyword() {
         Some(&user.token),
     )
     .await;
-    assert_eq!(resp.status, 200);
-    let results = resp.body["data"].as_array().unwrap();
-    assert!(results.is_empty());
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
 }
 
 // ══════════════════════════════════════════════════════════════════
