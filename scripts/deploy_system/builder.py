@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import importlib
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +73,18 @@ def _sync_sources(verbose: bool = False, *, skip_spring_ai: bool = False) -> Non
         if paths.WORK_DIR / "sql" != paths.SQL_SOURCE:
             shutil.copytree(paths.SQL_SOURCE, paths.WORK_DIR / "sql", dirs_exist_ok=True)
             print("[SYNC] SQL: copied")
+
+
+def prepare_client_workspace(*, verbose: bool = False) -> None:
+    """Prepare the isolated Flutter/Rust workspace for client packaging."""
+    print("[PACKAGE] Checking source immutability before client packaging...")
+    if check_source_pollution(paths.PROJECT_ROOT, verbose=True):
+        fatal("Source directory pollution detected before client packaging.")
+    paths.ensure_build_structure()
+    _sync_sources(verbose=verbose, skip_spring_ai=True)
+    generate_flutter_core_code(
+        paths.FLUTTER_WORK / "packages" / "core", env=_flutter_env()
+    )
 
 
 def _ensure_tool(name: str, commands: list[str]) -> str:
@@ -307,6 +321,8 @@ def build_docker_images(config: DeploymentConfig, services: Sequence[str], *, pa
         "im-api-server": "im-project-sit/im-api-server:latest",
         "im-server": "im-project-sit/im-server:latest",
         "im-frontend": "im-project-sit/im-frontend:latest",
+        "im-admin-server": "im-project-sit/im-admin-server:latest",
+        "im-spring-ai": "im-project-sit/im-spring-ai:latest",
     }
 
     generated: dict[str, str] = {}
@@ -390,7 +406,13 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
             build_desktop(options.profile)
 
         if options.docker:
-            services = ["im-api-server", "im-server", "im-frontend"]
+            services = [
+                "im-api-server",
+                "im-server",
+                "im-frontend",
+                "im-admin-server",
+                *([] if options.skip_spring_ai else ["im-spring-ai"]),
+            ]
             build_docker_images(config, services, package_images=options.package_images)
 
         # Write build manifest
@@ -411,9 +433,24 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
 
 def _write_manifest(options: BuildOptions) -> None:
     """Write build manifest with metadata."""
+    generated_at = datetime.now(timezone.utc).isoformat()
+    commit_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(paths.PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
+    build_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{commit[:12]}"
     manifest = {
+        "schemaVersion": 2,
+        "buildId": build_id,
         "profile": options.profile,
-        "build_time": str(paths.PROJECT_ROOT.stat().st_mtime),
+        "buildTime": generated_at,
+        "commit": commit,
         "paths": {
             "work": paths.relative(paths.WORK_DIR),
             "dist": paths.relative(paths.DIST_DIR),
@@ -422,13 +459,22 @@ def _write_manifest(options: BuildOptions) -> None:
         },
     }
 
-    # Merge with existing manifest if it exists
+    # Preserve image metadata written earlier in the build, then overwrite
+    # identity fields with this build's immutable values.
     if paths.MANIFEST_FILE.is_file():
         try:
             existing = json.loads(paths.MANIFEST_FILE.read_text(encoding="utf-8"))
-            manifest.update(existing)
+            if isinstance(existing, dict):
+                existing.update(manifest)
+                manifest = existing
         except (json.JSONDecodeError, OSError) as exc:
             print(f"[BUILD] [WARNING] Failed to read existing manifest, will overwrite: {exc}", file=sys.stderr)
+
+    manifest["artifacts"] = _manifest_artifacts()
+    manifest["gates"] = _manifest_gates(commit)
+    manifest["dockerImageDigests"] = _manifest_image_digests(
+        manifest.get("docker_image_names", {})
+    )
 
     paths.MANIFEST_FILE.parent.mkdir(parents=True, exist_ok=True)
     paths.MANIFEST_FILE.write_text(
@@ -436,3 +482,80 @@ def _write_manifest(options: BuildOptions) -> None:
         encoding="utf-8",
     )
     print(f"[BUILD] Manifest: {paths.relative(paths.MANIFEST_FILE)}")
+
+
+def _manifest_artifacts() -> list[dict[str, object]]:
+    artifacts: list[dict[str, object]] = []
+    if not paths.DIST_DIR.is_dir():
+        return artifacts
+    for path in paths.DIST_DIR.rglob("*"):
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        artifacts.append(
+            {
+                "path": paths.relative(path),
+                "size": path.stat().st_size,
+                "sha256": digest.hexdigest(),
+            }
+        )
+    return sorted(artifacts, key=lambda item: str(item["path"]))
+
+
+def _manifest_gates(commit: str) -> dict[str, dict[str, object]]:
+    report_dir = paths.REPORTS_DIR / "test"
+    gates: dict[str, dict[str, object]] = {}
+    if not report_dir.is_dir():
+        return gates
+    for path in report_dir.glob("test-*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        summary = data.get("summary", {}) if isinstance(data, dict) else {}
+        if not isinstance(summary, dict):
+            continue
+        report_commit = data.get("commit")
+        worktree_dirty = data.get("worktree_dirty", True)
+        gates[path.stem.removeprefix("test-")] = {
+            "passed": (
+                int(summary.get("fail", 1)) == 0
+                and int(summary.get("pass", 0)) > 0
+                and report_commit == commit
+                and worktree_dirty is False
+            ),
+            "pass": int(summary.get("pass", 0)),
+            "fail": int(summary.get("fail", 0)),
+            "generatedAt": data.get("generated_at"),
+            "commit": report_commit,
+            "worktreeDirty": worktree_dirty,
+            "report": paths.relative(path),
+        }
+    return gates
+
+
+def _manifest_image_digests(image_names: object) -> dict[str, str]:
+    if not isinstance(image_names, dict):
+        return {}
+    docker = shutil.which("docker")
+    if not docker:
+        return {}
+    digests: dict[str, str] = {}
+    for service, image in image_names.items():
+        if not isinstance(service, str) or not isinstance(image, str):
+            continue
+        result = subprocess.run(
+            [docker, "image", "inspect", "--format", "{{.Id}}", image],
+            cwd=str(paths.PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip().startswith("sha256:"):
+            digests[service] = result.stdout.strip()
+    return digests

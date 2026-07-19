@@ -8,7 +8,6 @@ the source tree.
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -19,37 +18,15 @@ _DEPLOY_SYSTEM_DIR = ROOT / "scripts" / "deploy_system"
 if str(_DEPLOY_SYSTEM_DIR) not in sys.path:
     sys.path.insert(0, str(_DEPLOY_SYSTEM_DIR.parent))
 
-from deploy_system.sync_config import (  # noqa: E402
-    SYNC_EXCLUDED_NAMES,
-    SYNC_EXCLUDED_PATTERNS,
-)
-
-
-def _copy_ignore(directory: str, contents: list[str]) -> set[str]:
-    """shutil.copytree ignore callback using shared exclusion rules."""
-    ignored: set[str] = set()
-    for name in contents:
-        if name in SYNC_EXCLUDED_NAMES:
-            ignored.add(name)
-            continue
-        full = os.path.join(directory, name)
-        if os.path.isfile(full):
-            import fnmatch
-            for pattern in SYNC_EXCLUDED_PATTERNS:
-                if fnmatch.fnmatch(name, pattern):
-                    ignored.add(name)
-                    break
-    return ignored
+from deploy_system.sync import sync_source_tree  # noqa: E402
 
 
 def sync_source_to_work(source: Path, target: Path) -> None:
     """Sync *source* into *target*, excluding build/cache artifacts.
 
-    Removes *target* first so stale files from prior runs do not linger.
+    Removes stale source files while preserving ignored build/cache outputs.
     """
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target, ignore=_copy_ignore)
+    sync_source_tree(source, target)
 
 
 def ensure_work_workspace() -> None:

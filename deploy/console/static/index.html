@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>IM Deploy Console</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="ambient ambient-one"></div>
+    <div class="ambient ambient-two"></div>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="IM Deploy Console 首页">
+          <span class="brand-mark">IM</span>
+          <span>
+            <strong>Deploy Console</strong>
+            <small>本地交付控制平面</small>
+          </span>
+        </a>
+        <div class="topbar-actions">
+          <div id="dockerState" class="status-pill waiting">
+            <span class="status-dot"></span>
+            <span>正在连接 Docker</span>
+          </div>
+          <button id="refreshButton" class="icon-button" type="button" title="刷新状态" aria-label="刷新状态">↻</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="hero panel">
+          <div class="hero-copy">
+            <p class="eyebrow">CONTROL PLANE / LOCAL ONLY</p>
+            <h1>从检查到交付，<br><span>一次点击完成。</span></h1>
+            <p>所有操作均调用项目统一入口 <code>scripts/imctl.py</code>，串行执行、实时留痕，并遵循 profile 隔离与源码只读约束。</p>
+          </div>
+          <div class="hero-controls">
+            <label class="field-label" for="profileSelect">目标环境</label>
+            <div class="segmented" id="profileTabs" role="tablist" aria-label="目标环境">
+              <button type="button" data-profile="local">LOCAL</button>
+              <button type="button" data-profile="sit" class="active">SIT</button>
+              <button type="button" data-profile="prod">PROD</button>
+            </div>
+            <select id="profileSelect" class="sr-only" aria-label="目标环境">
+              <option value="local">local</option>
+              <option value="sit" selected>sit</option>
+              <option value="prod">prod</option>
+            </select>
+            <label class="field-label" for="envFileSelect">运行时配置</label>
+            <select id="envFileSelect" class="select-control">
+              <option value="">默认 local.env</option>
+            </select>
+            <div class="option-row">
+              <label><input id="rebuildOption" type="checkbox"><span>强制重建</span></label>
+              <label><input id="noAiOption" type="checkbox"><span>跳过 AI</span></label>
+            </div>
+            <button id="primaryDeploy" class="primary-button" type="button">
+              <span class="button-icon">↗</span>
+              <span>部署 SIT 环境</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="metrics-grid" aria-label="系统概览">
+          <article class="metric-card">
+            <span class="metric-icon cyan">◆</span>
+            <div><small>Docker Engine</small><strong id="dockerVersion">—</strong></div>
+          </article>
+          <article class="metric-card">
+            <span class="metric-icon violet">◫</span>
+            <div><small>当前容器</small><strong id="containerCount">0</strong></div>
+          </article>
+          <article class="metric-card">
+            <span class="metric-icon green">✓</span>
+            <div><small>健康服务</small><strong id="healthyCount">0</strong></div>
+          </article>
+          <article class="metric-card">
+            <span class="metric-icon amber">⌁</span>
+            <div><small>任务队列</small><strong id="queueCount">0</strong></div>
+          </article>
+        </section>
+
+        <section class="workspace-grid">
+          <div class="panel action-panel">
+            <div class="section-heading">
+              <div><p class="eyebrow">OPERATIONS</p><h2>操作中心</h2></div>
+              <div class="category-tabs" id="categoryTabs">
+                <button type="button" data-category="all" class="active">全部</button>
+                <button type="button" data-category="lifecycle">生命周期</button>
+                <button type="button" data-category="delivery">交付</button>
+                <button type="button" data-category="database">数据库</button>
+                <button type="button" data-category="remote">远程</button>
+              </div>
+            </div>
+            <div id="actionGrid" class="action-grid" aria-live="polite"></div>
+          </div>
+
+          <aside class="panel service-panel">
+            <div class="section-heading compact">
+              <div><p class="eyebrow">RUNTIME</p><h2>服务状态</h2></div>
+              <span id="profileBadge" class="profile-badge">SIT</span>
+            </div>
+            <div id="serviceList" class="service-list">
+              <div class="empty-state">正在读取容器状态…</div>
+            </div>
+          </aside>
+        </section>
+
+        <section class="panel terminal-panel">
+          <div class="terminal-header">
+            <div>
+              <p class="eyebrow">LIVE EXECUTION</p>
+              <h2 id="terminalTitle">任务输出</h2>
+            </div>
+            <div class="terminal-actions">
+              <span id="jobStatus" class="job-status idle">IDLE</span>
+              <button id="cancelJob" class="ghost-button danger-text" type="button" disabled>取消任务</button>
+              <button id="clearLog" class="ghost-button" type="button">清空显示</button>
+            </div>
+          </div>
+          <div class="terminal-body">
+            <ol id="terminalLines" class="terminal-lines" aria-live="polite">
+              <li><span class="line-number">1</span><span class="line-content muted">等待部署任务。所有命令均通过白名单生成，不执行任意 Shell。</span></li>
+            </ol>
+          </div>
+        </section>
+
+        <section class="delivery-grid">
+          <div class="panel delivery-panel">
+            <div class="section-heading compact">
+              <div><p class="eyebrow">ARTIFACTS / DOWNLOADS</p><h2>交付与下载</h2></div>
+              <button id="refreshDelivery" class="ghost-button" type="button">刷新</button>
+            </div>
+            <div class="delivery-columns">
+              <div><h3>客户端产物</h3><div id="artifactList" class="resource-list"><div class="empty-state">暂无产物</div></div></div>
+              <div><h3>数据库备份</h3><div id="backupList" class="resource-list"><div class="empty-state">暂无备份</div></div></div>
+            </div>
+          </div>
+          <aside class="panel readiness-panel">
+            <div class="section-heading compact">
+              <div><p class="eyebrow">PRODUCTION READINESS</p><h2>生产就绪</h2></div>
+              <span id="readinessState" class="job-status idle">CHECKING</span>
+            </div>
+            <div id="readinessList" class="readiness-list"><div class="empty-state">正在检查…</div></div>
+          </aside>
+        </section>
+
+        <section class="delivery-grid lower">
+          <div class="panel delivery-panel">
+            <div class="section-heading compact"><div><p class="eyebrow">QUALITY EVIDENCE</p><h2>测试与发布报告</h2></div></div>
+            <div id="reportList" class="resource-list compact-list"><div class="empty-state">暂无报告</div></div>
+          </div>
+          <aside class="panel readiness-panel">
+            <div class="section-heading compact"><div><p class="eyebrow">IMMUTABLE RELEASES</p><h2>发布记录</h2></div></div>
+            <div id="releaseList" class="resource-list"><div class="empty-state">暂无发布记录</div></div>
+          </aside>
+        </section>
+
+        <section class="panel history-panel">
+          <div class="section-heading compact">
+            <div><p class="eyebrow">AUDIT TRAIL</p><h2>最近任务</h2></div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>动作</th><th>环境</th><th>状态</th><th>开始时间</th><th>耗时</th><th></th></tr></thead>
+              <tbody id="jobHistory"><tr><td colspan="6" class="empty-cell">暂无任务记录</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <span>IM Deploy Console · Windows 宿主白名单代理</span>
+        <span>仅监听 127.0.0.1 · 容器无源码/Docker Socket · 操作留痕</span>
+      </footer>
+    </div>
+
+    <dialog id="actionDialog" class="modal">
+      <form method="dialog" id="actionForm">
+        <div class="modal-icon" id="modalIcon">◆</div>
+        <p class="eyebrow" id="modalEyebrow">CONFIGURE ACTION</p>
+        <h2 id="modalTitle">运行操作</h2>
+        <p id="modalDescription" class="modal-description"></p>
+        <div id="dynamicFields" class="dynamic-fields"></div>
+        <div id="confirmationBlock" class="confirmation-block hidden">
+          <label for="confirmationInput">请输入 <code id="confirmationPhrase"></code> 以确认</label>
+          <input id="confirmationInput" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="modal-buttons">
+          <button class="secondary-button" value="cancel" type="submit">取消</button>
+          <button id="confirmAction" class="primary-button small" value="default" type="submit">开始执行</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

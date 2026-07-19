@@ -218,6 +218,31 @@ def spring_ai_steps() -> list[StepResult]:
     ]
 
 
+def deploy_console_steps() -> list[StepResult]:
+    """Validate the deployment console command policy and path translation."""
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return [
+        run_step(
+            "Deploy console unit tests",
+            [
+                PYTHON,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                str(TESTS_DIR / "deploy_console"),
+                "-p",
+                "test_*.py",
+                "-v",
+            ],
+            cwd=ROOT,
+            timeout=300,
+            env=env,
+        )
+    ]
+
+
 def domain_steps(command: str, args: argparse.Namespace) -> list[StepResult]:
     """Run a domain-specific test runner."""
     runner = doMAIN_RUNNERS.get(command)
@@ -285,6 +310,9 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
         if results[-1].status == "FAIL" and not args.continue_on_error:
             return results
         results.extend(flutter_steps(coverage=False, continue_on_error=args.continue_on_error))
+        if results[-1].status == "FAIL" and not args.continue_on_error:
+            return results
+        results.extend(deploy_console_steps())
         if results[-1].status == "FAIL" and not args.continue_on_error:
             return results
         results.extend([
@@ -416,6 +444,8 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
         return rust_bridge_steps(continue_on_error=args.continue_on_error)
     if args.command == "spring-ai":
         return spring_ai_steps()
+    if args.command == "deploy-console":
+        return deploy_console_steps()
     if args.command in doMAIN_RUNNERS:
         return domain_steps(args.command, args)
     if args.command == "domains":
@@ -449,6 +479,7 @@ def parse_args() -> argparse.Namespace:
             "pr-fast", "main-full", "gray-release", "gray-signoff",  # Legacy
             "rust", "flutter", "coverage", "manifest",
             "e2ee-rust", "rust-bridge", "spring-ai",
+            "deploy-console",
             "auth", "user", "message", "message-private", "message-group",
             "social", "moments", "file", "push", "e2ee", "websocket",
             "domains",

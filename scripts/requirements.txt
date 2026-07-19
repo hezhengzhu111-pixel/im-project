@@ -1,3 +1,4 @@
 # Deployment runtime dependencies for scripts/imctl.py
 # Install with: pip3 install -r scripts/requirements.txt
 PyYAML>=6.0
+cryptography>=42.0

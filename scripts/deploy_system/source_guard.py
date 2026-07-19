@@ -84,10 +84,15 @@ class PollutionDetector:
                     continue
 
                 relative_path = item.relative_to(self.project_root)
+                # Docker Desktop bind mounts make every metadata lookup cross a
+                # VM boundary.  Cache the file type once instead of calling
+                # Path.is_dir() for every pollution pattern (previously tens of
+                # thousands of round trips for a ~1k-file checkout).
+                is_directory = item.is_dir()
 
-                if self._is_pollution(item, relative_path):
+                if self._is_pollution(item, relative_path, is_directory=is_directory):
                     self.findings.append(item)
-                elif item.is_dir() and not self._should_skip_dir(item):
+                elif is_directory and not self._should_skip_dir(item):
                     self._scan_directory(item)
         except PermissionError:
             pass
@@ -98,25 +103,41 @@ class PollutionDetector:
         "tests/coverage/",
     }
 
-    def _is_pollution(self, path: Path, relative_path: Path) -> bool:
+    def _is_pollution(
+        self,
+        path: Path,
+        relative_path: Path,
+        *,
+        is_directory: bool | None = None,
+    ) -> bool:
         """Check if a path matches pollution patterns."""
         path_str = str(relative_path).replace('\\', '/')
+        if is_directory is None:
+            is_directory = path.is_dir()
 
         if path_str in self.EXEMPTIONS or f"{path_str}/" in self.EXEMPTIONS:
             return False
 
         for pattern in POLLUTION_PATTERNS:
-            if self._matches_pattern(path, path_str, pattern):
+            if self._matches_pattern(path, path_str, pattern, is_directory=is_directory):
                 return True
 
         return False
 
-    def _matches_pattern(self, path: Path, path_str: str, pattern: str) -> bool:
+    def _matches_pattern(
+        self,
+        path: Path,
+        path_str: str,
+        pattern: str,
+        *,
+        is_directory: bool | None = None,
+    ) -> bool:
         """Check if path matches a specific pattern."""
         if pattern.endswith('/'):
             # Directory pattern
             dir_name = pattern.rstrip('/')
-            return path.is_dir() and path.name == dir_name
+            directory = path.is_dir() if is_directory is None else is_directory
+            return directory and path.name == dir_name
         elif pattern.startswith('*'):
             # Wildcard pattern
             suffix = pattern[1:]

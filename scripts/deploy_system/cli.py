@@ -2,19 +2,26 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime_paths import DEFAULT_RUNTIME_ENV_FILE, PROJECT_ROOT, RUNTIME_DIR, relative
+from .backups import create_backup, restore_backup, verify_backup
 from .builder import BuildOptions, build_all
 from .context import RuntimeContext, create_context
 from .core import ensure_runtime, load_runtime
 from .database import check_database, ensure_database, migrate_database, reset_database
+from .diagnostics import diagnose
 from .middleware import down_middleware, middleware_status, up_middleware
+from .packaging import package_android, package_desktop
 from .profile import activate_profile_environment, get_available_profiles, load_profile
+from .releases import deploy_release, prepare_release, release_history, rollback_release
+from .remote import remote_check, remote_deploy, remote_logs, remote_rollback, remote_status
 from .services import (
     down_services,
     normalize_services,
@@ -88,6 +95,83 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("service", help="服务名称")
     logs.add_argument("--tail", type=int, default=100, help="显示最后N行日志")
     logs.add_argument("-f", "--follow", action="store_true", help="实时跟踪日志")
+
+    # Keep the control plane in a dedicated Compose project.  An IM profile's
+    # "down" action must never stop the console that issued that action.
+    console = sub.add_parser("console", help="管理本地 Docker 图形化部署控制台")
+    console_sub = console.add_subparsers(dest="console_command")
+    console_up = console_sub.add_parser("up", help="构建并启动部署控制台")
+    console_up.add_argument("--build", action="store_true", help="启动前重新构建控制台镜像")
+    console_sub.add_parser("down", help="停止部署控制台")
+    console_sub.add_parser("status", help="查看部署控制台状态")
+    console_logs = console_sub.add_parser("logs", help="查看部署控制台日志")
+    console_logs.add_argument("--tail", type=int, default=200, help="显示末尾日志行数")
+    console_logs.add_argument("-f", "--follow", action="store_true", help="持续跟踪日志")
+    console_sub.add_parser("build", help="只构建部署控制台镜像")
+
+    package = sub.add_parser("package", help="构建并签名客户端安装包")
+    package_sub = package.add_subparsers(dest="package_target", required=True)
+    package_android_parser = package_sub.add_parser("android", help="生成通用 Android release APK")
+    package_android_parser.add_argument(
+        "--test-signing", action="store_true", help="仅用于验收：使用 build/runtime/secrets 下的临时证书"
+    )
+    package_android_parser.add_argument(
+        "--install-test", action="store_true", help="在已授权的 Android 设备上安装并启动验收"
+    )
+    package_desktop_parser = package_sub.add_parser("desktop", help="生成 Windows Inno Setup EXE")
+    package_desktop_parser.add_argument(
+        "--test-signing", action="store_true", help="仅用于验收：使用 build/runtime/secrets 下的临时证书"
+    )
+    package_desktop_parser.add_argument(
+        "--no-install", action="store_true", help="缺少 Inno Setup 时不自动安装"
+    )
+    package_desktop_parser.add_argument(
+        "--install-test", action="store_true", help="静默安装到 build/runtime 并执行启动验收"
+    )
+
+    backup = sub.add_parser("backup", help="创建、校验和受控恢复数据库备份")
+    backup_sub = backup.add_subparsers(dest="backup_command", required=True)
+    backup_create = backup_sub.add_parser("create", help="创建并校验数据库备份")
+    backup_create.add_argument("--reason", default="manual", help="审计原因")
+    backup_create.add_argument("--test-key", action="store_true", help="仅用于验收的临时加密密钥")
+    backup_verify = backup_sub.add_parser("verify", help="校验备份完整性和加密")
+    backup_verify.add_argument("backup_id")
+    backup_verify.add_argument("--test-key", action="store_true")
+    backup_restore = backup_sub.add_parser("restore", help="受控恢复数据库备份")
+    backup_restore.add_argument("backup_id")
+    backup_restore.add_argument("--yes", action="store_true", help="确认恢复")
+    backup_restore.add_argument("--test-key", action="store_true")
+    backup_restore.add_argument("--no-safety-backup", action="store_true", help="跳过恢复前安全备份")
+
+    release = sub.add_parser("release", help="准备、部署和回滚不可变生产发布")
+    release_sub = release.add_subparsers(dest="release_command", required=True)
+    release_sub.add_parser("prepare", help="校验 commit、门禁、镜像和产物并准备发布")
+    release_deploy = release_sub.add_parser("deploy", help="部署已准备的不可变发布")
+    release_deploy.add_argument("release_id")
+    release_deploy.add_argument("--yes", action="store_true")
+    release_rollback = release_sub.add_parser("rollback", help="应用级回滚")
+    release_rollback.add_argument("release_id", nargs="?")
+    release_rollback.add_argument("--yes", action="store_true")
+    release_sub.add_parser("history", help="查看发布历史")
+
+    remote = sub.add_parser("remote", help="使用固定指纹和命令白名单管理单台 Linux 生产机")
+    remote_sub = remote.add_subparsers(dest="remote_command", required=True)
+    remote_sub.add_parser("check", help="检查 SSH 指纹、Docker 和 Compose")
+    remote_deploy_parser = remote_sub.add_parser("deploy", help="远程部署不可变发布")
+    remote_deploy_parser.add_argument("release_id")
+    remote_deploy_parser.add_argument("--yes", action="store_true")
+    remote_sub.add_parser("status", help="查看远程服务状态")
+    remote_logs_parser = remote_sub.add_parser("logs", help="读取白名单服务日志")
+    remote_logs_parser.add_argument(
+        "service",
+        choices=["im-server", "im-api-server", "im-frontend", "im-admin-server", "im-spring-ai"],
+    )
+    remote_logs_parser.add_argument("--tail", type=int, default=200)
+    remote_rollback_parser = remote_sub.add_parser("rollback", help="远程回滚不可变发布")
+    remote_rollback_parser.add_argument("release_id")
+    remote_rollback_parser.add_argument("--yes", action="store_true")
+
+    sub.add_parser("diagnose", help="生成可视化部署控制台生产就绪报告")
 
     # ========== Advanced commands (hidden from main help) ==========
 
@@ -685,6 +769,198 @@ def _cmd_test(level: str, ctx: RuntimeContext) -> None:
     print(f"\n[TEST] PASS - All {level} tests passed")
 
 
+def _cmd_console(args) -> None:
+    """Manage the loopback-only web deployment console."""
+    compose_file = PROJECT_ROOT / "deploy" / "console" / "docker-compose.yml"
+    if not compose_file.is_file():
+        raise SystemExit(f"Deployment console compose file is missing: {compose_file}")
+    docker = shutil.which("docker")
+    if not docker:
+        raise SystemExit("Docker CLI is required to manage the deployment console.")
+
+    state_dir = PROJECT_ROOT / "build" / "runtime" / "deploy-console"
+    log_dir = PROJECT_ROOT / "build" / "logs" / "deploy-console"
+    report_dir = PROJECT_ROOT / "build" / "reports" / "deploy-console"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    access_token = _console_token(state_dir / "console.token")
+    runner_token = _console_token(state_dir / "runner.token")
+    compose_env = dict(os.environ)
+    compose_env["DEPLOY_CONSOLE_TOKEN"] = access_token
+    compose_env["DEPLOY_RUNNER_TOKEN"] = runner_token
+    compose_env["DEPLOY_CONSOLE_RUNTIME_USER"] = (
+        f"{os.getuid()}:{os.getgid()}" if os.name != "nt" and hasattr(os, "getuid") else "deploy-console"
+    )
+    base = [
+        docker,
+        "compose",
+        "--project-name",
+        "im-deploy-console",
+        "-f",
+        str(compose_file),
+    ]
+    command = args.console_command or "status"
+    if command == "up":
+        _ensure_console_python_dependencies()
+        suffix = ["up", "-d"]
+        if args.build:
+            suffix.append("--build")
+    elif command == "down":
+        suffix = ["down", "--remove-orphans"]
+    elif command == "status":
+        suffix = ["ps"]
+    elif command == "build":
+        suffix = ["build"]
+    elif command == "logs":
+        tail = max(1, min(args.tail, 5000))
+        suffix = ["logs", "--tail", str(tail)]
+        if args.follow:
+            suffix.append("--follow")
+    else:  # pragma: no cover - argparse constrains the command
+        raise SystemExit(f"Unknown deployment console command: {command}")
+
+    if command == "down":
+        _stop_console_runner(state_dir)
+    result = subprocess.run([*base, *suffix], cwd=str(PROJECT_ROOT), env=compose_env)
+    if result.returncode != 0:
+        raise SystemExit(result.returncode)
+    if command == "up":
+        port = os.getenv("DEPLOY_CONSOLE_PORT", "8099")
+        _start_console_runner(state_dir, log_dir, port)
+        print(f"[CONSOLE] Ready at http://127.0.0.1:{port}/#token={access_token}")
+        print(f"[CONSOLE] Token file: {relative(state_dir / 'console.token')}")
+    elif command == "status":
+        pid = _console_runner_pid(state_dir)
+        state = f"online (PID {pid})" if pid else "offline"
+        print(f"[CONSOLE] Host runner: {state}")
+
+
+def _console_token(path: Path) -> str:
+    """Load or atomically create a long local console token."""
+    if path.is_file():
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            return token
+    token = secrets.token_urlsafe(48)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(token + "\n", encoding="utf-8")
+    temporary.replace(path)
+    return token
+
+
+def _ensure_console_python_dependencies() -> None:
+    checks = [
+        [sys.executable, "-c", "import yaml"],
+        [sys.executable, "-c", "import cryptography"],
+    ]
+    missing = any(
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        != 0
+        for command in checks
+    )
+    if not missing:
+        return
+    requirements = PROJECT_ROOT / "scripts" / "requirements.txt"
+    print("[CONSOLE] Installing missing Python deployment dependencies...")
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-r", str(requirements)],
+        cwd=str(PROJECT_ROOT),
+        check=True,
+    )
+
+
+def _console_runner_pid(state_dir: Path) -> int | None:
+    pid_file = state_dir / "runner.pid"
+    try:
+        pid = int(pid_file.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return pid if f'"{pid}"' in result.stdout else None
+    try:
+        os.kill(pid, 0)
+    except (OSError, ProcessLookupError):
+        return None
+    return pid
+
+
+def _start_console_runner(state_dir: Path, log_dir: Path, port: str) -> None:
+    if _console_runner_pid(state_dir):
+        return
+    runner_script = PROJECT_ROOT / "scripts" / "deploy_console_runner.py"
+    if not runner_script.is_file():
+        raise SystemExit(f"Host runner is missing: {runner_script}")
+    (state_dir / "runner.stop").unlink(missing_ok=True)
+    runner_log = log_dir / "runner.log"
+    with runner_log.open("ab", buffering=0) as output:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                str(runner_script),
+                "--url",
+                f"http://127.0.0.1:{port}",
+                "--token-file",
+                str(state_dir / "runner.token"),
+            ],
+            cwd=str(PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"},
+            creationflags=(
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            ),
+        )
+    (state_dir / "runner.pid").write_text(str(process.pid) + "\n", encoding="ascii")
+
+
+def _stop_console_runner(state_dir: Path) -> None:
+    pid = _console_runner_pid(state_dir)
+    if pid is None:
+        (state_dir / "runner.pid").unlink(missing_ok=True)
+        return
+    stop_file = state_dir / "runner.stop"
+    stop_file.write_text("stop\n", encoding="ascii")
+    for _ in range(30):
+        if _console_runner_pid(state_dir) is None:
+            break
+        time.sleep(0.5)
+    else:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    (state_dir / "runner.pid").unlink(missing_ok=True)
+    stop_file.unlink(missing_ok=True)
+
+
 def _dispatch_advanced(args, profile) -> None:
     """Dispatch advanced commands."""
     env_file = args.env_file
@@ -732,6 +1008,7 @@ def _dispatch_advanced(args, profile) -> None:
             _require_yes(args, "Database reset will delete all data. Re-run with --yes to confirm.")
             reset_database(config, assume_yes=args.yes, timeout_seconds=profile.health_timeout)
         elif args.db_command == "migrate":
+            create_backup(config, profile=profile.profile, reason="pre-migration")
             migrate_database(config, timeout_seconds=profile.health_timeout)
         return
 
@@ -754,6 +1031,25 @@ def main(argv: list[str] | None = None) -> None:
     if args.command is None:
         parser.print_help()
         raise SystemExit(1)
+
+    if args.command == "console":
+        _cmd_console(args)
+        return
+
+    if args.command == "package":
+        if args.package_target == "android":
+            package_android(test_signing=args.test_signing, install_test=args.install_test)
+        else:
+            package_desktop(
+                test_signing=args.test_signing,
+                install_dependencies=not args.no_install,
+                install_test=args.install_test,
+            )
+        return
+
+    if args.command == "diagnose":
+        diagnose()
+        return
 
     # Load profile
     profile = load_profile(args.profile)
@@ -799,6 +1095,72 @@ def main(argv: list[str] | None = None) -> None:
         runtime = ensure_runtime(env_file)
         service = normalize_services([args.service], include_ai=True)[0]
         service_logs(runtime.config, service, tail=args.tail, follow=args.follow)
+        return
+
+    if args.command == "backup":
+        runtime = ensure_runtime(env_file)
+        if args.backup_command == "create":
+            create_backup(
+                runtime.config,
+                profile=args.profile,
+                test_key=args.test_key,
+                reason=args.reason,
+            )
+        elif args.backup_command == "verify":
+            verify_backup(args.backup_id, test_key=args.test_key)
+        else:
+            _require_yes(
+                args,
+                "Backup restore will overwrite application databases. Re-run with --yes.",
+            )
+            restore_backup(
+                runtime.config,
+                args.backup_id,
+                profile=args.profile,
+                test_key=args.test_key,
+                safety_backup=not args.no_safety_backup,
+            )
+        return
+
+    if args.command == "release":
+        if args.release_command == "prepare":
+            prepare_release(profile=args.profile)
+        elif args.release_command == "history":
+            for item in release_history():
+                print(
+                    f"{item.get('id')}\t{item.get('status')}\t"
+                    f"{item.get('commit')}\t{item.get('createdAt')}"
+                )
+        else:
+            runtime = ensure_runtime(env_file)
+            _require_yes(args, "Production release mutation requires --yes.")
+            if args.release_command == "deploy":
+                deploy_release(
+                    runtime.config,
+                    args.release_id,
+                    timeout_seconds=profile.health_timeout,
+                )
+            else:
+                rollback_release(
+                    runtime.config,
+                    args.release_id,
+                    timeout_seconds=profile.health_timeout,
+                )
+        return
+
+    if args.command == "remote":
+        if args.remote_command == "check":
+            remote_check()
+        elif args.remote_command == "status":
+            remote_status()
+        elif args.remote_command == "logs":
+            remote_logs(args.service, tail=args.tail)
+        else:
+            _require_yes(args, "Remote production mutation requires --yes.")
+            if args.remote_command == "deploy":
+                remote_deploy(args.release_id)
+            else:
+                remote_rollback(args.release_id)
         return
 
     # ========== Advanced commands ==========
@@ -909,6 +1271,7 @@ def main(argv: list[str] | None = None) -> None:
             _require_yes(args, "Database reset will delete all data. Re-run with --yes to confirm.")
             reset_database(config, assume_yes=args.yes, timeout_seconds=profile.health_timeout)
         elif args.db_command == "migrate":
+            create_backup(config, profile=profile.profile, reason="pre-migration")
             migrate_database(config, timeout_seconds=profile.health_timeout)
         return
 

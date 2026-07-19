@@ -203,10 +203,13 @@ def write_gate_reports(
     fail_count = sum(1 for result in result_list if result.status == "FAIL")
     skip_count = sum(1 for result in result_list if result.status == "SKIP")
     pass_count = sum(1 for result in result_list if result.status == "PASS")
+    commit, worktree_dirty = _git_state()
     payload = {
         "name": name,
         "mode": mode,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "commit": commit,
+        "worktree_dirty": worktree_dirty,
         "summary": {"pass": pass_count, "fail": fail_count, "skip": skip_count},
         "steps": [asdict(result) for result in result_list],
     }
@@ -216,6 +219,8 @@ def write_gate_reports(
         f"# {name} ({mode})",
         "",
         f"Generated: {payload['generated_at']}",
+        f"Commit: `{commit}`",
+        f"Worktree dirty: `{str(worktree_dirty).lower()}`",
         "",
         "| status | count |",
         "| --- | ---: |",
@@ -237,6 +242,30 @@ def write_gate_reports(
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\nReports written: {json_path} and {md_path}")
     return 1 if fail_count else 0
+
+
+def _git_state() -> tuple[str, bool]:
+    commit_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=normal"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
+    dirty = status_result.returncode != 0 or bool(status_result.stdout.strip())
+    return commit, dirty
 
 
 def run_all(results: list[StepResult], continue_on_error: bool = False) -> int:

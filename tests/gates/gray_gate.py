@@ -171,6 +171,17 @@ def spring_ai_fast() -> list:
     ]
 
 
+def deploy_console_fast() -> list:
+    return [
+        run_step(
+            "Deploy console tests",
+            [PYTHON, str(TESTS_DIR / "test.py"), "deploy-console"],
+            cwd=ROOT,
+            timeout=300,
+        )
+    ]
+
+
 def main_full_dependency_env() -> dict[str, str]:
     # Get runtime context for auto-derived URLs
     ctx = _get_runtime_context()
@@ -299,13 +310,25 @@ def dependency_steps(env: dict[str, str]) -> list:
 def pr_fast() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    return rust_fast(env) + flutter_fast(env) + spring_ai_fast() + manifest_fast()
+    return (
+        rust_fast(env)
+        + flutter_fast(env)
+        + spring_ai_fast()
+        + deploy_console_fast()
+        + manifest_fast()
+    )
 
 
 def main_full() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    results = rust_fast(env) + flutter_fast(env) + spring_ai_fast() + manifest_fast()
+    results = (
+        rust_fast(env)
+        + flutter_fast(env)
+        + spring_ai_fast()
+        + deploy_console_fast()
+        + manifest_fast()
+    )
     dep_env = {**env, **main_full_dependency_env()}
     results.extend(dependency_steps(dep_env))
     results.append(

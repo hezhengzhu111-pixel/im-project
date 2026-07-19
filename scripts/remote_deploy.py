@@ -30,13 +30,10 @@ NGINX_CONF_FILE = NGINX_CONF_DIR / "default.conf"
 NGINX_SSL_DIR = NGINX_RUNTIME_DIR / "ssl"
 NGINX_CERT_FILE = NGINX_SSL_DIR / "im-server.crt"
 NGINX_KEY_FILE = NGINX_SSL_DIR / "im-server.key"
-DEFAULT_REMOTE_HOST = "223.109.143.207"
-DEFAULT_REMOTE_USER = "root"
-DEFAULT_IDENTITY_FILE = PROJECT_ROOT / "ssh" / "im-server.pem"
 DEFAULT_REMOTE_DIR = "/home/new-im-project"
 DEFAULT_SSH_OPTIONS = [
     "BatchMode=yes",
-    "StrictHostKeyChecking=accept-new",
+    "StrictHostKeyChecking=yes",
     "ConnectTimeout=20",
     "ServerAliveInterval=15",
     "ServerAliveCountMax=4",
@@ -206,13 +203,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         description="Build locally, upload Docker image tar files, and deploy on a remote Linux server.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--host", default=DEFAULT_REMOTE_HOST, help="Remote server hostname or IP.")
-    parser.add_argument("--user", default=DEFAULT_REMOTE_USER, help="SSH username.")
+    parser.add_argument("--host", required=True, help="Registered remote server hostname or IP.")
+    parser.add_argument("--user", required=True, help="Non-root SSH deployment user.")
     parser.add_argument("--port", type=int, default=22, help="SSH port. Defaults to 22.")
     parser.add_argument(
         "--identity-file",
-        default=str(DEFAULT_IDENTITY_FILE),
-        help="SSH private key path.",
+        required=True,
+        help="SSH private key path (must be supplied explicitly).",
     )
     parser.add_argument("--ssh-option", action="append", default=[], help="Extra ssh/scp -o option. Repeatable.")
     parser.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR, help="Remote project directory.")
@@ -243,6 +240,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def validate_local_args(args: argparse.Namespace) -> None:
+    if args.user.strip().lower() == "root":
+        raise SystemExit("Remote deployment as root is forbidden. Use a dedicated deployment user.")
+    allowed_ssh_options = {"UserKnownHostsFile", "ProxyJump"}
+    for option in args.ssh_option:
+        key, separator, value = option.partition("=")
+        if not separator or key not in allowed_ssh_options or not value or any(character in value for character in "\r\n"):
+            raise SystemExit(f"Unsupported SSH option: {option}")
     if args.identity_file:
         identity_file = Path(args.identity_file)
         if not identity_file.is_absolute():

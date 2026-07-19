@@ -19,12 +19,75 @@ python scripts/imctl.py <command> [options]
 | `python scripts/imctl.py db reset --yes` | 重置数据库 |
 | `python scripts/imctl.py db check` | 检查数据库状态 |
 | `python scripts/imctl.py clean all` | 清理所有构建产物 |
+| `python scripts/imctl.py console up --build` | 构建并启动本地图形化部署控制台 |
+
+## 图形化部署控制台
+
+部署脚本提供一个运行在 Docker 中的本地 Web 控制平面：
+
+```sh
+python scripts/imctl.py console up --build
+```
+
+启动命令会生成独立的控制台/宿主代理 Token、检查 Python 依赖、隐藏启动 Windows
+宿主白名单代理，再启动非 root 的 Web 容器。浏览器会打开带 URL fragment Token 的
+`http://127.0.0.1:8099`；fragment 不会发送到服务器，页面只将 Token 保存在当前 tab。
+
+页面支持 local/SIT/prod 部署，服务深度健康、资源指标、重启次数、镜像 digest，任务与
+服务实时日志，构建和发布门禁，数据库迁移/重置，备份校验/恢复，Android/Windows
+打包下载，不可变生产发布/回滚以及单台 Linux 目标的白名单远程操作。
+
+```sh
+python scripts/imctl.py console status
+python scripts/imctl.py console logs -f
+python scripts/imctl.py console down
+```
+
+控制台只绑定 loopback，不挂载源码或 Docker socket，只能读写 `build/` 中明确登记的
+日志、报告、任务和下载目录。容器只负责网页与任务编排；所有 Docker、构建、数据库和
+部署操作都由宿主代理重新校验白名单后直接调用 `scripts/imctl.py`，不接受任意 Shell、
+路径或可执行文件。除 `/healthz` 和静态页面外，API 强制 Bearer Token、Host、Origin
+和同源请求标记；数据库恢复、重置、清理及发布/回滚要求精确二次确认短语。
+
+生产签名、备份加密和 SSH 文件只允许存放在 `build/runtime/secrets/`，不会进入 Git、
+API 响应或任务日志。缺少生产凭据或当前 commit 的正式门禁证据时，诊断和页面必须显示
+“未就绪”，并阻止生产发布。
+
+详细说明见 `deploy/console/README.md`。
+
+## 客户端、备份与发布命令
+
+```sh
+# 正式签名包（需 build/runtime/secrets 中的凭据）
+python scripts/imctl.py package android
+python scripts/imctl.py package desktop
+
+# 测试证书验收；install-test 需要连接的 Android 设备，或在 build/runtime 内安装 Windows 客户端
+python scripts/imctl.py package android --test-signing --install-test
+python scripts/imctl.py package desktop --test-signing --install-test
+
+python scripts/imctl.py --profile prod backup create --reason pre-release
+python scripts/imctl.py --profile prod backup verify <backup-id>
+python scripts/imctl.py --profile prod backup restore <backup-id> --yes
+
+python scripts/imctl.py --profile prod release prepare
+python scripts/imctl.py --profile prod release deploy <release-id> --yes
+python scripts/imctl.py --profile prod release rollback <release-id> --yes
+python scripts/imctl.py --profile prod release history
+
+python scripts/imctl.py remote check
+python scripts/imctl.py remote status
+python scripts/imctl.py remote logs im-api-server --tail 200
+python scripts/imctl.py remote deploy <release-id> --yes
+python scripts/imctl.py remote rollback <release-id> --yes
+python scripts/imctl.py diagnose
+```
 
 ## 配置文件系统
 
 所有部署行为都通过配置文件控制，而不是命令行参数。
 
-配置文件位于：`scripts/deploy/profiles/`
+配置文件位于：`deploy/profiles/`
 
 | Profile | 说明 |
 |---|---|
