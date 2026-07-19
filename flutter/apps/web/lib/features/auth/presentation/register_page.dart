@@ -98,13 +98,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
         ],
       ),
       FormFieldSchema(
-        name: 'email',
-        validators: [
-          FormValidators.required(loc.validationRequired),
-          FormValidators.email(loc.validationEmailInvalid),
-        ],
-      ),
-      FormFieldSchema(
         name: 'password',
         validators: [
           FormValidators.required(loc.validationRequired),
@@ -208,15 +201,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
             name: 'username',
             label: loc.loginUsername,
             icon: Icons.person,
-            textInputAction: TextInputAction.next,
-          ),
-          const SizedBox(height: 16),
-          ValidatedFormField(
-            controller: _formController,
-            name: 'email',
-            label: loc.registerEmail,
-            icon: Icons.email,
-            keyboardType: TextInputType.emailAddress,
             textInputAction: TextInputAction.next,
           ),
           const SizedBox(height: 16),
@@ -334,7 +318,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
     final values = _formController.values;
     await ref.read(authStateProvider.notifier).register(
           values['username']!.trim(),
-          values['email']!.trim(),
           values['password']!,
         );
     if (!mounted) return;

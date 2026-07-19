@@ -69,7 +69,7 @@ pub(crate) async fn internal_consume_ws_ticket(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<WsTicketConsumeResultDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let request: ConsumeWsTicketRequest = required_json(&body)?;
     let Some(ticket) = normalize_text(request.ticket.as_deref()) else {
         return Ok(Json(ApiResponse::success(invalid_ws_ticket(

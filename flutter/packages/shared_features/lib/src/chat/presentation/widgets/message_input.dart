@@ -295,7 +295,6 @@ class _MessageInputState extends ConsumerState<MessageInput> {
   @override
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
-    final theme = Theme.of(context);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -304,11 +303,16 @@ class _MessageInputState extends ConsumerState<MessageInput> {
         if (_showMention) _buildMentionDropdown(),
         if (_showEmojiPanel) _buildEmojiPanel(),
         Container(
-          decoration: BoxDecoration(
+          decoration: const BoxDecoration(
             color: ImTokens.wechatPanelBg,
-            border: Border(top: BorderSide(color: theme.dividerColor)),
+            border: Border(
+              top: BorderSide(
+                color: ImTokens.wechatDivider,
+                width: 0.5,
+              ),
+            ),
           ),
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
           child: SafeArea(
             top: false,
             child: Row(
@@ -352,23 +356,35 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                 ),
                 Expanded(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 42),
+                    constraints: const BoxConstraints(minHeight: 36),
                     child: TextField(
                       controller: _controller,
                       focusNode: widget.focusNode,
                       textInputAction: TextInputAction.send,
                       keyboardType: TextInputType.multiline,
+                      style: const TextStyle(fontSize: 14),
                       decoration: InputDecoration(
                         hintText: loc.chatInputHint,
+                        hintStyle: const TextStyle(
+                          color: ImTokens.wechatTextTertiary,
+                          fontSize: 14,
+                        ),
                         filled: true,
                         fillColor: ImTokens.wechatInputBg,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(4),
                           borderSide: BorderSide.none,
                         ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(4),
+                          borderSide: const BorderSide(
+                            color: ImTokens.wechatGreen,
+                            width: 1,
+                          ),
+                        ),
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+                          horizontal: 10,
+                          vertical: 8,
                         ),
                       ),
                       minLines: 1,
@@ -377,7 +393,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 Semantics(
                   label: loc.a11ySendMessage,
                   button: true,
@@ -388,7 +404,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                       disabledBackgroundColor:
                           ImTokens.wechatGreen.withValues(alpha: 0.38),
                       foregroundColor: Colors.white,
-                      minimumSize: const Size(48, 42),
+                      minimumSize: const Size(60, 36),
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(4),
@@ -396,14 +412,20 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                     ),
                     child: _isSending
                         ? const SizedBox(
-                            width: 18,
-                            height: 18,
+                            width: 16,
+                            height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
                               color: Colors.white,
                             ),
                           )
-                        : const Icon(Icons.send, size: 20),
+                        : const Text(
+                            '发送',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                   ),
                 ),
               ],

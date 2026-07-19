@@ -94,12 +94,7 @@ pub(crate) async fn upload_bundle(
 
     // 批量插入新的一次性预密钥（含签名）
     for entry in &request.one_time_pre_keys {
-        let signature = signatures_by_id.get(&entry.id).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "missing signature for one_time_pre_key id={}",
-                entry.id
-            ))
-        })?;
+        let signature = signatures_by_id.get(&entry.id);
         sqlx::query(
             r#"INSERT INTO service_user_service_db.e2ee_one_time_pre_keys
                (user_id, device_id, pre_key, pre_key_id, consumed, pre_key_signature)
@@ -489,12 +484,7 @@ pub(crate) async fn refill_opk(
 
     let mut tx = state.db.begin().await?;
     for entry in &request.one_time_pre_keys {
-        let signature = signatures_by_id.get(&entry.id).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "missing signature for one_time_pre_key id={}",
-                entry.id
-            ))
-        })?;
+        let signature = signatures_by_id.get(&entry.id);
         sqlx::query(
             r#"INSERT INTO service_user_service_db.e2ee_one_time_pre_keys
                (user_id, device_id, pre_key, pre_key_id, consumed, pre_key_signature)

@@ -6,6 +6,7 @@ use axum::Router;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/refresh", post(auth_api::refresh))
+        .route("/api/auth/logout", post(crate::user::logout))
         .route("/api/auth/parse", post(auth_api::parse))
         .route("/api/auth/ws-ticket", post(auth_api::issue_ws_ticket))
         .route(

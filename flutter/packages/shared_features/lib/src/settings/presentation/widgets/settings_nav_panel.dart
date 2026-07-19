@@ -23,12 +23,10 @@ class SettingsNavPanel extends ConsumerWidget {
     final loc = AppLocalizations.of(context);
 
     return Container(
-      width: 216,
+      width: ImTokens.layoutSettingsNavWidth,
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         color: ImTokens.wechatPanelBg,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: theme.dividerColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

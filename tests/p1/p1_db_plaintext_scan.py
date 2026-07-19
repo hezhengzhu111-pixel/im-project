@@ -14,7 +14,7 @@ Optional tables (warning only):
 
 Usage:
     python tests/p1/p1_db_plaintext_scan.py \
-        --db-url mysql://root:root123@127.0.0.1:3306/service_message_service_db \
+        --db-url mysql://root:<password>@127.0.0.1:3306/service_message_service_db \
         --secrets secret1,secret2,secret3
 
 If --secrets is not provided, uses built-in P0/P1 test secrets.

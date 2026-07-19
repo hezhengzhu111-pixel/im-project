@@ -3,6 +3,7 @@ from __future__ import annotations
 from deploy_utils import (
     ONE_SHOT_SERVICES,
     DeploymentConfig,
+    docker_network_exists,
     ensure_docker_network_exists,
     middleware_services,
     print_service_statuses,
@@ -39,10 +40,11 @@ def up_middleware(
     ]
     print_service_statuses(statuses)
 
+    network_ready = docker_network_exists(config)
     targets = [
         status.service
         for status in statuses
-        if force_recreate or not status.ready
+        if force_recreate or not network_ready or not status.ready
     ]
     if not targets:
         ensure_docker_network_exists(config)
@@ -55,7 +57,7 @@ def up_middleware(
         config,
         targets,
         pull=pull,
-        force_recreate=force_recreate or recreate_unready,
+        force_recreate=force_recreate or not network_ready or recreate_unready,
     )
     ensure_docker_network_exists(config)
 

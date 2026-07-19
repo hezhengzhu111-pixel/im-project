@@ -2,6 +2,8 @@ package com.im.ai.handler;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.im.ai.service.ChatClientService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -11,6 +13,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class RagQueryHandler {
+
+    private static final Logger LOG = LoggerFactory.getLogger(RagQueryHandler.class);
 
     private final StringRedisTemplate redis;
     private final ChatClientService chatClientService;
@@ -27,14 +31,15 @@ public class RagQueryHandler {
         String userId = fields.getOrDefault("userId", "");
         String query = fields.getOrDefault("query", "");
         String taskId = fields.getOrDefault("taskId", "0");
+        String groupId = fields.getOrDefault("groupId", "");
         String provider = fields.getOrDefault("provider", "deepseek");
         String apiKey = fields.getOrDefault("key", "");
 
-        System.out.println("[RAG_QUERY] Starting task=" + taskId + " query=" + query + " provider=" + provider);
+        LOG.info("Starting RAG query task={}", taskId);
 
         try {
             // 1. Retrieve relevant chunks from Redis
-            List<String> chunks = retrieveChunks(userId);
+            List<String> chunks = retrieveChunks(userId, groupId);
 
             // 2. Build augmented prompt
             String context = String.join("\n\n---\n\n", chunks);
@@ -51,47 +56,49 @@ public class RagQueryHandler {
                     .stream()
                     .content();
 
-            stream.subscribe(
-                    chunk -> {
-                        String json = "{\"type\":\"chunk\",\"content\":" +
-                                escapeJsonValue(chunk) + "}";
-                        redis.convertAndSend(channel, json);
-                        fullText.updateAndGet(s -> s + chunk);
-                    },
-                    error -> {
-                        String errMsg = "{\"type\":\"error\",\"content\":\"" +
-                                escapeJson(error.getMessage()) + "\"}";
-                        redis.convertAndSend(channel, errMsg);
-                    },
-                    () -> {
-                        String doneMsg = "{\"type\":\"done\",\"content\":" +
-                                escapeJsonValue(fullText.get()) + "}";
-                        redis.convertAndSend(channel, doneMsg);
-                        System.out.println("[RAG_QUERY] Done task=" + taskId);
-                    }
-            );
+            stream.doOnNext(chunk -> {
+                String json = "{\"type\":\"chunk\",\"content\":" +
+                        escapeJsonValue(chunk) + "}";
+                redis.convertAndSend(channel, json);
+                fullText.updateAndGet(s -> s + chunk);
+            }).blockLast(java.time.Duration.ofMinutes(3));
+            String doneMsg = "{\"type\":\"done\",\"content\":" +
+                    escapeJsonValue(fullText.get()) + "}";
+            redis.convertAndSend(channel, doneMsg);
+            LOG.info("Completed RAG query task={}", taskId);
 
         } catch (Exception e) {
-            String errMsg = "{\"type\":\"error\",\"content\":\"" + escapeJson(e.getMessage()) + "\"}";
+            String errMsg = "{\"type\":\"error\",\"content\":\"AI query failed\"}";
             redis.convertAndSend("im:ai:stream:sub:" + taskId, errMsg);
-            System.err.println("[RAG_QUERY] Failed: " + e.getMessage());
+            LOG.warn("RAG query failed task={} error={}", taskId, e.getClass().getSimpleName());
+            throw new IllegalStateException("RAG query task failed", e);
         }
     }
 
-    private List<String> retrieveChunks(String userId) {
+    private List<String> retrieveChunks(String userId, String groupId) {
         List<String> results = new ArrayList<>();
 
         try {
-            Set<String> docKeys = redis.keys("im:ai:doc:*:meta");
-            if (docKeys == null) return results;
+            String indexKey = groupId == null || groupId.isBlank()
+                    ? "im:ai:docs:user:" + userId
+                    : "im:ai:docs:group:" + groupId;
+            Set<String> docIds = redis.opsForSet().members(indexKey);
+            if (docIds == null) return results;
 
-            for (String metaKey : docKeys) {
-                String docId = metaKey.replace("im:ai:doc:", "").replace(":meta", "");
+            for (String docId : docIds) {
+                String metaKey = "im:ai:doc:" + docId + ":meta";
                 Map<Object, Object> meta = redis.opsForHash().entries(metaKey);
                 String status = String.valueOf(meta.getOrDefault("parseStatus", ""));
                 String chunkCountStr = String.valueOf(meta.getOrDefault("chunkCount", "0"));
+                String metaUserId = String.valueOf(meta.getOrDefault("userId", ""));
+                String metaGroupId = String.valueOf(meta.getOrDefault("groupId", ""));
 
                 if (!"done".equals(status)) continue;
+                if (groupId == null || groupId.isBlank()) {
+                    if (!userId.equals(metaUserId) || !metaGroupId.isBlank()) continue;
+                } else if (!groupId.equals(metaGroupId)) {
+                    continue;
+                }
 
                 int chunkCount;
                 try {
@@ -111,7 +118,7 @@ public class RagQueryHandler {
                 }
             }
         } catch (Exception e) {
-            System.err.println("[RAG_QUERY] Retrieval error: " + e.getMessage());
+            throw new IllegalStateException("RAG retrieval failed", e);
         }
 
         if (results.size() > 5) {

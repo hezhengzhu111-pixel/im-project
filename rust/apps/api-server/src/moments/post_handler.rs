@@ -258,6 +258,39 @@ async fn enrich_posts(
     Ok(result)
 }
 
+pub(crate) async fn ensure_post_visible(
+    state: &AppState,
+    post_id: i64,
+    viewer_id: i64,
+) -> Result<(), AppError> {
+    let visible: Option<i64> = sqlx::query_scalar(
+        r#"SELECT 1
+           FROM service_message_service_db.moments_post p
+           WHERE p.id = ? AND p.status = 0
+             AND (
+               p.user_id = ?
+               OR p.visibility = 0
+               OR (
+                 p.visibility = 1
+                 AND EXISTS (
+                   SELECT 1 FROM service_user_service_db.im_friend f
+                   WHERE f.user_id = ? AND f.friend_id = p.user_id AND f.status = 1
+                 )
+               )
+             )
+           LIMIT 1"#,
+    )
+    .bind(post_id)
+    .bind(viewer_id)
+    .bind(viewer_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if visible.is_none() {
+        return Err(AppError::NotFound("Post not found".to_string()));
+    }
+    Ok(())
+}
+
 pub async fn create_post(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -267,6 +300,11 @@ pub async fn create_post(
     let user_id = identity.user_id;
     let post_id = ids::next_id(state.config.snowflake_node_id);
     let visibility = form.visibility.unwrap_or(0);
+    if !(0..=2).contains(&visibility) {
+        return Err(AppError::BadRequest(
+            "visibility must be 0, 1, or 2".to_string(),
+        ));
+    }
 
     sqlx::query(
         r#"INSERT INTO service_message_service_db.moments_post
@@ -297,16 +335,25 @@ pub async fn get_feed(
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
     let cursor = query.cursor.unwrap_or(i64::MAX);
-    let limit = query.limit.unwrap_or(20).min(50);
+    let limit = query.limit.unwrap_or(20).clamp(1, 50);
 
     let rows = sqlx::query(
         r#"SELECT id, user_id, content, visibility, link_url, link_title, link_cover, location, status, created_at, updated_at
-           FROM service_message_service_db.moments_post
-           WHERE id < ? AND status = 0
-           ORDER BY id DESC
+           FROM service_message_service_db.moments_post p
+           WHERE p.id < ? AND p.status = 0
+             AND (
+               p.user_id = ? OR p.visibility = 0
+               OR (p.visibility = 1 AND EXISTS (
+                 SELECT 1 FROM service_user_service_db.im_friend f
+                 WHERE f.user_id = ? AND f.friend_id = p.user_id AND f.status = 1
+               ))
+             )
+           ORDER BY p.id DESC
            LIMIT ?"#,
     )
     .bind(cursor)
+    .bind(user_id)
+    .bind(user_id)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
@@ -326,10 +373,19 @@ pub async fn get_post(
 
     let row = sqlx::query(
         r#"SELECT id, user_id, content, visibility, link_url, link_title, link_cover, location, status, created_at, updated_at
-           FROM service_message_service_db.moments_post
-           WHERE id = ? AND status = 0"#,
+           FROM service_message_service_db.moments_post p
+           WHERE p.id = ? AND p.status = 0
+             AND (
+               p.user_id = ? OR p.visibility = 0
+               OR (p.visibility = 1 AND EXISTS (
+                 SELECT 1 FROM service_user_service_db.im_friend f
+                 WHERE f.user_id = ? AND f.friend_id = p.user_id AND f.status = 1
+               ))
+             )"#,
     )
     .bind(post_id)
+    .bind(user_id)
+    .bind(user_id)
     .fetch_optional(&state.db)
     .await?;
 
@@ -451,17 +507,26 @@ pub async fn get_user_posts(
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
     let cursor = query.cursor.unwrap_or(i64::MAX);
-    let limit = query.limit.unwrap_or(20).min(50);
+    let limit = query.limit.unwrap_or(20).clamp(1, 50);
 
     let rows = sqlx::query(
         r#"SELECT id, user_id, content, visibility, link_url, link_title, link_cover, location, status, created_at, updated_at
-           FROM service_message_service_db.moments_post
-           WHERE user_id = ? AND id < ? AND status = 0
-           ORDER BY id DESC
+           FROM service_message_service_db.moments_post p
+           WHERE p.user_id = ? AND p.id < ? AND p.status = 0
+             AND (
+               p.user_id = ? OR p.visibility = 0
+               OR (p.visibility = 1 AND EXISTS (
+                 SELECT 1 FROM service_user_service_db.im_friend f
+                 WHERE f.user_id = ? AND f.friend_id = p.user_id AND f.status = 1
+               ))
+             )
+           ORDER BY p.id DESC
            LIMIT ?"#,
     )
     .bind(target_user_id)
     .bind(cursor)
+    .bind(user_id)
+    .bind(user_id)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;

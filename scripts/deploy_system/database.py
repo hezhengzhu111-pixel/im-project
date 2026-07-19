@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -24,6 +25,8 @@ DATABASE_DECLARATION_PATTERN = re.compile(
 )
 
 SCHEMA_MIGRATIONS_TABLE = "schema_migrations"
+DATABASE_ACCOUNT_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,32}$")
+DATABASE_PASSWORD_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,}$")
 
 
 def declared_database_names(sql_file: Path) -> list[str]:
@@ -212,6 +215,52 @@ def mysql_exec(
             stdin.close()
 
 
+def ensure_runtime_database_accounts(config: DeploymentConfig) -> None:
+    """Provision least-privilege accounts used by runtime containers."""
+    app_user = os.getenv("APP_DB_USERNAME", "im_app").strip()
+    app_password = os.getenv("APP_DB_PASSWORD", "").strip()
+    admin_user = os.getenv("ADMIN_DB_USERNAME", "im_admin_reader").strip()
+    admin_password = os.getenv("ADMIN_DB_PASSWORD", "").strip()
+
+    for name, value in (("APP_DB_USERNAME", app_user), ("ADMIN_DB_USERNAME", admin_user)):
+        if DATABASE_ACCOUNT_PATTERN.fullmatch(value) is None:
+            fatal(f"{name} must contain 1-32 ASCII letters, digits, or underscores")
+    for name, value in (("APP_DB_PASSWORD", app_password), ("ADMIN_DB_PASSWORD", admin_password)):
+        if DATABASE_PASSWORD_PATTERN.fullmatch(value) is None:
+            fatal(f"{name} must contain at least 32 URL-safe characters")
+
+    declared = declared_database_names(config.sql_init_file)
+    admin_databases = {
+        "service_user_service_db",
+        "service_group_service_db",
+        "service_file_service_db",
+        "service_im_server_db",
+    }
+    missing_admin_databases = sorted(admin_databases.difference(declared))
+    if missing_admin_databases:
+        fatal("Admin read-only databases are not declared: " + ", ".join(missing_admin_databases))
+
+    statements = [
+        f"CREATE USER IF NOT EXISTS '{app_user}'@'%' IDENTIFIED BY '{app_password}'",
+        f"ALTER USER '{app_user}'@'%' IDENTIFIED BY '{app_password}'",
+        f"REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{app_user}'@'%'",
+        f"CREATE USER IF NOT EXISTS '{admin_user}'@'%' IDENTIFIED BY '{admin_password}'",
+        f"ALTER USER '{admin_user}'@'%' IDENTIFIED BY '{admin_password}'",
+        f"REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{admin_user}'@'%'",
+    ]
+    statements.extend(
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{database}`.* TO '{app_user}'@'%'"
+        for database in declared
+    )
+    statements.extend(
+        f"GRANT SELECT ON `{database}`.* TO '{admin_user}'@'%'"
+        for database in sorted(admin_databases)
+    )
+    statements.append("FLUSH PRIVILEGES")
+    mysql_exec(config, sql=";\n".join(statements) + ";")
+    print("[DB] least-privilege runtime accounts are ready")
+
+
 def existing_databases(config: DeploymentConfig, database_names: Sequence[str]) -> set[str]:
     if not database_names:
         return set()
@@ -280,12 +329,14 @@ def ensure_database(
 
     if migrate:
         apply_pending_migrations(config)
+    ensure_runtime_database_accounts(config)
 
 
 def migrate_database(config: DeploymentConfig, *, timeout_seconds: int = 180) -> None:
     """Run pending database migrations."""
     ensure_mysql_running(config, timeout_seconds=timeout_seconds)
     apply_pending_migrations(config)
+    ensure_runtime_database_accounts(config)
 
 
 def reset_database(
@@ -327,6 +378,7 @@ def reset_database(
         mysql_exec(config, sql=f"TRUNCATE TABLE {db_name}.{SCHEMA_MIGRATIONS_TABLE};")
 
     apply_pending_migrations(config)
+    ensure_runtime_database_accounts(config)
 
     print("[DB] reset complete")
 

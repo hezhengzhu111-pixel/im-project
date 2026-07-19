@@ -53,6 +53,7 @@ pub(crate) struct UploadBundleRequest {
     pub signed_pre_key: String,
     pub signed_pre_key_signature: String,
     pub one_time_pre_keys: Vec<PreKeyEntry>,
+    #[serde(default)]
     pub one_time_pre_key_signatures: Vec<PreKeySignatureEntry>,
 }
 
@@ -95,6 +96,7 @@ pub(crate) struct OpkStatusDto {
 pub(crate) struct RefillOpkRequest {
     pub device_id: String,
     pub one_time_pre_keys: Vec<PreKeyEntry>,
+    #[serde(default)]
     pub one_time_pre_key_signatures: Vec<PreKeySignatureEntry>,
 }
 

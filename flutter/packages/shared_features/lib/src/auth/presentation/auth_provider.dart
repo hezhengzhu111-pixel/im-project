@@ -79,7 +79,7 @@ class AuthState {
 class AuthNotifier extends StateNotifier<AuthState> {
   AuthNotifier(
       this._repository, this._wsClient, this._httpClient, this._analytics,
-      [this._sentMessageCache])
+      [this._sentMessageCache, this._secureStorage])
       : super(const AuthState());
 
   /// Matches HTTP 5xx status codes (e.g. 500, 502, 503).
@@ -90,6 +90,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   final HttpClientPort _httpClient;
   final AnalyticsPort _analytics;
   final SentMessageCachePort? _sentMessageCache;
+  final SecureStoragePort? _secureStorage;
 
   /// 使用用户名和密码登录。
   ///
@@ -114,6 +115,18 @@ class AuthNotifier extends StateNotifier<AuthState> {
         rememberMe: rememberMe,
         permissions: response.permissions ?? [],
       );
+      // Store token in secure storage for platforms that use Bearer auth
+      final secureStorage = _secureStorage;
+      final accessToken = response.token;
+      final refreshToken = response.refreshToken;
+      if (secureStorage != null && accessToken != null) {
+        await secureStorage.write('access_token', accessToken);
+        if (refreshToken != null) {
+          await secureStorage.write('refresh_token', refreshToken);
+        }
+      }
+      // Notify HTTP client of new token for immediate use in interceptors
+      _httpClient.setAuthToken(response.token);
       _analytics.setUserId(response.user?.id);
       _analytics.trackEvent('login_success', {'method': 'password'});
       // Connect WebSocket after successful login.
@@ -135,7 +148,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   /// 注册新用户账号。
   ///
   /// 注册成功后状态切换为 [AuthStatus.unauthenticated]，引导用户登录。
-  Future<void> register(String username, String email, String password) async {
+  Future<void> register(String username, String password) async {
     state = state.copyWith(
         status: AuthStatus.loading, error: null, errorCode: null);
     try {
@@ -143,7 +156,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
         RegisterRequest(
           username: username,
           password: password,
-          email: email,
           nickname: username,
         ),
       );
@@ -187,6 +199,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
         AppLogger.instance.error(
             'Failed to clear E2EE sent message cache on logout', e, st, 'e2ee');
       }
+      // Clear tokens from secure storage
+      final secureStorage = _secureStorage;
+      if (secureStorage != null) {
+        await secureStorage.delete('access_token');
+        await secureStorage.delete('refresh_token');
+      }
+      // Clear cached token from HTTP client
+      _httpClient.setAuthToken(null);
       state = const AuthState(status: AuthStatus.unauthenticated);
     }
   }
@@ -209,6 +229,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       permissions: permissions ?? user.permissions ?? [],
     );
     _analytics.setUserId(user.id);
+    // Load token from secure storage into HTTP client cache for session restore
+    final secureStorage = _secureStorage;
+    if (secureStorage != null) {
+      secureStorage.read('access_token').then((token) {
+        if (token != null) _httpClient.setAuthToken(token);
+      });
+    }
     // WS 连接是尽力而为的，失败不应导致用户被登出。
     unawaited(_connectWs(user.id).catchError((Object e, StackTrace? st) {
       AppLogger.instance

@@ -13,6 +13,12 @@ import 'package:im_shared_features/auth.dart';
 
 class _MockHttpClientPort implements HttpClientPort {
   @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {}
+
+  @override
   Future<ApiResponse<T>> get<T>(
     String path, {
     Map<String, dynamic>? queryParameters,
@@ -44,6 +50,31 @@ class _MockHttpClientPort implements HttpClientPort {
     required T Function(Map<String, dynamic>) fromJson,
   }) async =>
       throw UnimplementedError('mock');
+}
+
+class _MockSecureStoragePort implements SecureStoragePort {
+  final _values = <String, String>{};
+
+  @override
+  Future<String?> read(String key) async => _values[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _values.remove(key);
+  }
+
+  @override
+  Future<void> deleteAll() async {
+    _values.clear();
+  }
+
+  @override
+  Future<bool> containsKey(String key) async => _values.containsKey(key);
 }
 
 class _MockWsClientPort implements WsClientPort {
@@ -86,6 +117,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          secureStorageProvider.overrideWithValue(_MockSecureStoragePort()),
           httpClientProvider.overrideWithValue(_MockHttpClientPort()),
           wsClientProvider.overrideWithValue(_MockWsClientPort()),
           analyticsProvider.overrideWithValue(NoopAnalyticsPort()),

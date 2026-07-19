@@ -294,11 +294,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-            decoration: BoxDecoration(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            decoration: const BoxDecoration(
               color: ImTokens.wechatPanelBg,
               border: Border(
-                bottom: BorderSide(color: Theme.of(context).dividerColor),
+                bottom: BorderSide(
+                  color: ImTokens.wechatDivider,
+                  width: 0.5,
+                ),
               ),
             ),
             child: Column(
@@ -311,32 +314,39 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                         loc.navChat,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style:
-                            Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                          color: ImTokens.wechatTextPrimary,
+                        ),
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.person_add_alt_1, size: 20),
+                      icon: const Icon(Icons.person_add_alt_1, size: 18),
                       tooltip: loc.contactsAddFriend,
                       onPressed: () => context.go('/contacts/add'),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 TextField(
                   controller: _searchController,
                   style: const TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
                     color: ImTokens.wechatTextPrimary,
                   ),
                   decoration: InputDecoration(
                     hintText: loc.chatSearchHint,
+                    hintStyle: const TextStyle(
+                      color: ImTokens.wechatTextTertiary,
+                      fontSize: 13,
+                    ),
                     prefixIcon: const Icon(
                       Icons.search,
-                      size: 18,
-                      color: ImTokens.wechatTextSecondary,
+                      size: 16,
+                      color: ImTokens.wechatTextTertiary,
                     ),
                     filled: true,
                     fillColor: ImTokens.wechatSearchBg,
@@ -344,8 +354,15 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                       borderRadius: BorderRadius.circular(4),
                       borderSide: BorderSide.none,
                     ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(4),
+                      borderSide: const BorderSide(
+                        color: ImTokens.wechatGreen,
+                        width: 1,
+                      ),
+                    ),
                     contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     isDense: true,
                   ),
                   onChanged: (v) => setState(() => _searchQuery = v),
@@ -543,7 +560,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       messageBody = ListView.builder(
         controller: _scrollController,
         padding: const EdgeInsets.symmetric(
-          horizontal: ImTokens.space1 / 2,
+          horizontal: 18,
           vertical: ImTokens.space3,
         ),
         itemCount: messages.length + (hasMore ? 1 : 0),
@@ -1078,38 +1095,27 @@ class _GlassChatHeader extends StatelessWidget {
           };
 
     return Container(
-      height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(
+      height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: const BoxDecoration(
         color: ImTokens.wechatPanelBg,
         border: Border(
-          bottom: BorderSide(color: Theme.of(context).dividerColor),
+          bottom: BorderSide(
+            color: ImTokens.wechatDivider,
+            width: 0.5,
+          ),
         ),
       ),
       child: Row(
         children: [
           if (isMobile)
             IconButton(
-              icon: const Icon(Icons.arrow_back),
+              icon: const Icon(Icons.arrow_back, size: 20),
               onPressed: onBackPressed,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
             ),
-          CircleAvatar(
-            radius: 18,
-            backgroundColor: ImTokens.wechatAvatarBg,
-            backgroundImage: session.targetAvatar != null
-                ? NetworkImage(session.targetAvatar!)
-                : null,
-            child: session.targetAvatar == null
-                ? Text(
-                    sessionName.isNotEmpty ? sessionName[0] : '?',
-                    style: const TextStyle(
-                      color: Color(0xFF4A4A4A),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  )
-                : null,
-          ),
-          const SizedBox(width: 10),
+          if (isMobile) const SizedBox(width: 8),
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1119,22 +1125,22 @@ class _GlassChatHeader extends StatelessWidget {
                   sessionName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: ImTokens.wechatTextPrimary,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 16,
-                      ),
+                  style: const TextStyle(
+                    color: ImTokens.wechatTextPrimary,
+                    fontWeight: FontWeight.w500,
+                    fontSize: 15,
+                  ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: ImTokens.wechatTextSecondary,
-                        fontSize: 12,
-                      ),
-                ),
+                if (isGroup && session.memberCount != null)
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: ImTokens.wechatTextSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -1142,7 +1148,7 @@ class _GlassChatHeader extends StatelessWidget {
             E2eeStatusPill(status: status),
             if (status == E2eeSessionStatus.plaintext &&
                 onStartEncryption != null) ...[
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               PrimarySolidButton(
                 label: loc.e2eeInitiate,
                 icon: Icons.lock_outline,
@@ -1154,8 +1160,10 @@ class _GlassChatHeader extends StatelessWidget {
           if (isGroup && onShowGroupEncryptionUnavailable != null)
             IconButton(
               tooltip: loc.chatE2eeGroupUnavailableTooltip,
-              icon: const Icon(Icons.lock_outline),
+              icon: const Icon(Icons.lock_outline, size: 18),
               onPressed: onShowGroupEncryptionUnavailable,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
             ),
         ],
       ),

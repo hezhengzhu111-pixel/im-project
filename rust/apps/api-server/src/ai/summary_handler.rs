@@ -31,6 +31,7 @@ pub async fn create(
     if conv_id.is_empty() {
         return Err(AppError::BadRequest("conversationId is required".into()));
     }
+    authorize_conversation(&state, identity.user_id, &conv_id).await?;
 
     let count = body.count.unwrap_or(100).min(200);
     let messages = fetch_recent_messages(&mut state.redis_manager.clone(), &conv_id, count).await?;
@@ -94,6 +95,36 @@ pub async fn create(
         "cached": false,
         "streamUrl": format!("/api/ai/stream/{}", task_id),
     }))))
+}
+
+async fn authorize_conversation(
+    state: &AppState,
+    user_id: i64,
+    conversation_id: &str,
+) -> Result<(), AppError> {
+    if let Some(group_id) = conversation_id.strip_prefix("g_") {
+        let group_id = group_id
+            .parse::<i64>()
+            .map_err(|_| AppError::BadRequest("invalid conversationId".to_string()))?;
+        return crate::access_control::ensure_group_member(&state.db, group_id, user_id).await;
+    }
+
+    let mut parts = conversation_id
+        .strip_prefix("p_")
+        .ok_or_else(|| AppError::BadRequest("invalid conversationId".to_string()))?
+        .split('_');
+    let left = parts
+        .next()
+        .and_then(|value| value.parse::<i64>().ok())
+        .ok_or_else(|| AppError::BadRequest("invalid conversationId".to_string()))?;
+    let right = parts
+        .next()
+        .and_then(|value| value.parse::<i64>().ok())
+        .ok_or_else(|| AppError::BadRequest("invalid conversationId".to_string()))?;
+    if parts.next().is_some() || (left != user_id && right != user_id) {
+        return Err(AppError::NotFound("conversation not found".to_string()));
+    }
+    Ok(())
 }
 
 async fn fetch_recent_messages(

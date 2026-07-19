@@ -1,7 +1,10 @@
 package com.im.ai;
 
+import com.im.ai.security.TaskPayloadDecryptor;
+
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,8 +14,10 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.util.Map;
+import java.util.Locale;
 
 @SpringBootApplication
+@EnableScheduling
 public class AiApplication {
 
     public static void main(String[] args) {
@@ -36,17 +41,46 @@ public class AiApplication {
     @RestController
     static class TestKeyController {
 
+        private final TaskPayloadDecryptor payloadDecryptor;
+
+        TestKeyController(TaskPayloadDecryptor payloadDecryptor) {
+            this.payloadDecryptor = payloadDecryptor;
+        }
+
         private static final Map<String, String> PROVIDER_URLS = Map.of(
                 "deepseek", "https://api.deepseek.com/v1",
                 "openai", "https://api.openai.com/v1",
-                "minimax", "https://api.minimax.chat/v1"
+                "minimax", "https://api.minimax.io/v1"
+        );
+        private static final Map<String, String> PROVIDER_MODELS = Map.of(
+                "deepseek", "deepseek-chat",
+                "openai", "gpt-4o-mini",
+                "minimax", "MiniMax-M2.7"
         );
 
         @PostMapping("/api/ai/internal/test-key")
         public ResponseEntity<Map<String, Object>> testKey(@RequestBody Map<String, String> body) {
-            String provider = body.getOrDefault("provider", "deepseek").toLowerCase();
-            String apiKey = body.getOrDefault("apiKey", "");
-            String baseUrl = PROVIDER_URLS.getOrDefault(provider, "https://api.deepseek.com/v1");
+            Map<String, String> protectedBody;
+            try {
+                protectedBody = payloadDecryptor.decrypt(body);
+            } catch (IllegalArgumentException error) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "status", "error",
+                        "message", "Invalid protected request payload"
+                ));
+            }
+            String provider = protectedBody.getOrDefault("provider", "deepseek")
+                    .trim().toLowerCase(Locale.ROOT);
+            String apiKey = protectedBody.getOrDefault("apiKey", "");
+            String baseUrl = PROVIDER_URLS.get(provider);
+            String model = PROVIDER_MODELS.get(provider);
+
+            if (baseUrl == null || model == null) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "status", "error",
+                        "message", "Unsupported AI provider"
+                ));
+            }
 
             if (apiKey.isBlank()) {
                 return ResponseEntity.badRequest().body(Map.of(
@@ -57,7 +91,7 @@ public class AiApplication {
 
             try {
                 var request = Map.of(
-                        "model", "deepseek-chat",
+                        "model", model,
                         "messages", java.util.List.of(
                                 Map.of("role", "user", "content", "hi")
                         ),
@@ -91,7 +125,7 @@ public class AiApplication {
                     ));
                 }
                 return ResponseEntity.ok(Map.of("status", "error",
-                        "message", "Connection failed: " + msg));
+                        "message", "Provider connection failed"));
             }
         }
     }

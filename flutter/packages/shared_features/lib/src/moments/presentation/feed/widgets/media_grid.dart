@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:im_core/core.dart';
+import 'package:im_core_flutter/im_core_flutter.dart';
 
 import 'video_player_widget.dart';
 
-class MediaGrid extends StatelessWidget {
+class MediaGrid extends ConsumerWidget {
   const MediaGrid({
     required this.media,
     this.onImageTap,
@@ -14,7 +16,7 @@ class MediaGrid extends StatelessWidget {
   final void Function(int index)? onImageTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     if (media.isEmpty) return const SizedBox.shrink();
 
     // Single video
@@ -23,7 +25,7 @@ class MediaGrid extends StatelessWidget {
     }
 
     final images = media.where((m) => m.type == 0).toList();
-    return _buildImageGrid(context, images);
+    return _buildImageGrid(context, ref, images);
   }
 
   Widget _buildSingleVideo(BuildContext context) {
@@ -33,7 +35,8 @@ class MediaGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildImageGrid(BuildContext context, List<MomentMedia> images) {
+  Widget _buildImageGrid(
+      BuildContext context, WidgetRef ref, List<MomentMedia> images) {
     final count = images.length.clamp(0, 9);
     final columns = count <= 1
         ? 1
@@ -54,19 +57,26 @@ class MediaGrid extends StatelessWidget {
         itemCount: count,
         itemBuilder: (context, index) {
           final item = images[index];
-          return _buildImageItem(context, item, index);
+          return _buildImageItem(context, ref, item, index);
         },
       ),
     );
   }
 
-  Widget _buildImageItem(BuildContext context, MomentMedia item, int index) {
+  Widget _buildImageItem(
+      BuildContext context, WidgetRef ref, MomentMedia item, int index) {
+    final rawUrl = item.thumbnailUrl ?? item.url;
+    final baseUrl = ref.read(httpClientProvider).baseUrl;
+    // Backend returns relative paths like /files/images/... — prepend baseUrl
+    final imageUrl =
+        rawUrl.startsWith('http') ? rawUrl : '$baseUrl$rawUrl';
+
     return GestureDetector(
       onTap: () => onImageTap?.call(index),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: Image.network(
-          item.thumbnailUrl ?? item.url,
+          imageUrl,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => Container(
             color: Colors.grey[300],

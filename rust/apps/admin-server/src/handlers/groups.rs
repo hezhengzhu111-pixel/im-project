@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -8,6 +8,7 @@ use sqlx::Column;
 use sqlx::Row;
 
 use crate::error::AppError;
+use crate::internal_client::{action_payload, post_admin_action};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -30,45 +31,44 @@ pub async fn list_groups(
     State(state): State<AppState>,
     Query(query): Query<GroupListQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let page_num = query.page_num.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(20);
-    let offset = (page_num - 1) * page_size;
-
-    let mut sql = String::from(
-        "SELECT g.id, g.name, g.avatar, g.owner_id, g.announcement, g.description, 
-         g.member_count, g.max_members, g.status, g.created_time,
-         u.username as owner_username, u.nickname as owner_nickname
-         FROM im_group g 
-         LEFT JOIN users u ON g.owner_id = u.id 
-         WHERE 1=1",
+    let page_num = query.page_num.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = i64::from((page_num - 1) * page_size);
+    let page_size = i64::from(page_size);
+    let filter = " WHERE (? IS NULL OR g.id = ?) \
+        AND (? IS NULL OR LOCATE(?, g.name) > 0) \
+        AND (? IS NULL OR g.owner_id = ?) \
+        AND (? IS NULL OR g.status = ?)";
+    let select_sql = format!(
+        "SELECT g.id, g.name, g.avatar, g.owner_id, g.announcement, g.announcement AS description, \
+         g.member_count, g.max_members, g.status, g.created_time, \
+         u.username AS owner_username, u.nickname AS owner_nickname \
+         FROM im_group g LEFT JOIN service_user_service_db.users u ON g.owner_id = u.id \
+         {filter} ORDER BY g.created_time DESC LIMIT ? OFFSET ?"
     );
-    let mut count_sql = String::from("SELECT COUNT(*) as total FROM im_group g WHERE 1=1");
-
-    if let Some(id) = query.id {
-        sql.push_str(&format!(" AND g.id = {}", id));
-        count_sql.push_str(&format!(" AND g.id = {}", id));
-    }
-    if let Some(ref name) = query.name {
-        sql.push_str(&format!(" AND g.name LIKE '%{}%'", name));
-        count_sql.push_str(&format!(" AND g.name LIKE '%{}%'", name));
-    }
-    if let Some(owner_id) = query.owner_id {
-        sql.push_str(&format!(" AND g.owner_id = {}", owner_id));
-        count_sql.push_str(&format!(" AND g.owner_id = {}", owner_id));
-    }
-    if let Some(status) = query.status {
-        sql.push_str(&format!(" AND g.status = {}", status));
-        count_sql.push_str(&format!(" AND g.status = {}", status));
-    }
-
-    sql.push_str(&format!(
-        " ORDER BY g.created_time DESC LIMIT {} OFFSET {}",
-        page_size, offset
-    ));
-
-    let rows = sqlx::query(&sql).fetch_all(&state.group_db).await?;
-
+    let count_sql = format!("SELECT COUNT(*) FROM im_group g{filter}");
+    let rows = sqlx::query(&select_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.name.as_deref())
+        .bind(query.name.as_deref())
+        .bind(query.owner_id)
+        .bind(query.owner_id)
+        .bind(query.status)
+        .bind(query.status)
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(&state.group_db)
+        .await?;
     let count: (i64,) = sqlx::query_as(&count_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.name.as_deref())
+        .bind(query.name.as_deref())
+        .bind(query.owner_id)
+        .bind(query.owner_id)
+        .bind(query.status)
+        .bind(query.status)
         .fetch_one(&state.group_db)
         .await?;
 
@@ -111,11 +111,12 @@ pub async fn get_group(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
-    let sql = "SELECT g.id, g.name, g.avatar, g.owner_id, g.announcement, g.description, 
+    let sql =
+        "SELECT g.id, g.name, g.avatar, g.owner_id, g.announcement, g.announcement AS description,
                g.member_count, g.max_members, g.status, g.created_time,
                u.username as owner_username, u.nickname as owner_nickname
-               FROM im_group g 
-               LEFT JOIN users u ON g.owner_id = u.id 
+               FROM im_group g
+               LEFT JOIN service_user_service_db.users u ON g.owner_id = u.id
                WHERE g.id = ?";
     let row = sqlx::query(sql)
         .bind(group_id)
@@ -155,7 +156,7 @@ pub async fn get_group_members(
     let sql =
         "SELECT gm.user_id as member_id, u.username, u.nickname, gm.role, gm.status, gm.join_time
                FROM im_group_member gm
-               LEFT JOIN users u ON gm.user_id = u.id
+               LEFT JOIN service_user_service_db.users u ON gm.user_id = u.id
                WHERE gm.group_id = ?";
     let rows = sqlx::query(sql)
         .bind(group_id)
@@ -196,26 +197,14 @@ pub async fn get_group_members(
 // POST /api/admin/groups/{id}/dismiss
 pub async fn dismiss_group(
     State(state): State<AppState>,
+    Extension(identity): Extension<crate::auth::AdminIdentity>,
     Path(group_id): Path<i64>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let url = format!(
-        "{}/api/admin/groups/{}/dismiss",
-        state.config.api_server_url, group_id
-    );
-    let response = state
-        .http
-        .post(&url)
-        .json(&json!({ "reason": req.reason }))
-        .send()
-        .await?;
-
-    if response.status().is_success() {
-        Ok(Json(json!({
-            "success": true,
-            "message": "Group dismissed"
-        })))
-    } else {
-        Err(AppError::Upstream("Failed to dismiss group".to_string()))
-    }
+    let path = format!("/api/admin/internal/groups/{group_id}/dismiss");
+    post_admin_action(&state, &path, action_payload(&identity, &req.reason)?).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "Group dismissed"
+    })))
 }

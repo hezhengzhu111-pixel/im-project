@@ -14,6 +14,12 @@ import 'package:im_shared_features/settings.dart';
 
 class _FakeHttpClientPort implements HttpClientPort {
   @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {}
+
+  @override
   Future<ApiResponse<T>> get<T>(
     String path, {
     Map<String, dynamic>? queryParameters,

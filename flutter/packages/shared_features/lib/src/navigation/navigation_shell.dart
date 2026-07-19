@@ -49,13 +49,13 @@ class NavigationShell extends StatelessWidget {
       onDestinationSelected: (index) => _onDestinationSelected(context, index),
       destinations: [
         ResponsiveNavDestination(
-          icon: Icons.chat_outlined,
-          selectedIcon: Icons.chat,
+          icon: Icons.chat_bubble_outline,
+          selectedIcon: Icons.chat_bubble,
           label: loc.navChat,
         ),
         ResponsiveNavDestination(
-          icon: Icons.people_outlined,
-          selectedIcon: Icons.people,
+          icon: Icons.person_outline,
+          selectedIcon: Icons.person,
           label: loc.navContacts,
         ),
         ResponsiveNavDestination(

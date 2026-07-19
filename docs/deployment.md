@@ -223,6 +223,10 @@ build/
 
 源码目录绝不应该出现 `target/`、`.dart_tool/`、`node_modules/` 等编译产物。
 
+在 Linux 服务器上，MySQL/Redis 数据按上表绑定到 `build/runtime/`。在 Windows Docker Desktop 上，InnoDB 与 Redis AOF 无法可靠地在大小写不敏感的 NTFS bind mount 上初始化，因此 `imctl` 会改用当前 Compose 项目名下的 Docker-managed Linux volumes；`python scripts/imctl.py clean runtime --yes` 仍会随 Compose 生命周期删除这些数据卷。
+
+每个 profile 默认使用独立网络（例如 `sit-im-network`），避免不同环境中同名的 `im-redis`、`im-server` 被 Docker DNS 混合解析。只有确实需要跨项目发现服务时，才应显式设置 `GLOBAL_DOCKER_NETWORK`，并确保共享网络中不存在重复服务别名。
+
 ## Profile 配置文件
 
 配置文件位于 `scripts/deploy/profiles/` 目录下，格式为 YAML：

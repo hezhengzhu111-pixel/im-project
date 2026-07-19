@@ -3,16 +3,18 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from runtime_paths import DEFAULT_RUNTIME_ENV_FILE, RUNTIME_DIR, relative
+from runtime_paths import DEFAULT_RUNTIME_ENV_FILE, PROJECT_ROOT, RUNTIME_DIR, relative
 from .builder import BuildOptions, build_all
+from .context import RuntimeContext, create_context
 from .core import ensure_runtime, load_runtime
 from .database import check_database, ensure_database, migrate_database, reset_database
 from .middleware import down_middleware, middleware_status, up_middleware
-from .profile import get_available_profiles, load_profile
+from .profile import activate_profile_environment, get_available_profiles, load_profile
 from .services import (
     down_services,
     normalize_services,
@@ -28,15 +30,22 @@ def build_parser() -> argparse.ArgumentParser:
         description="Unified deployment controller for IM Project.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-常用命令:
-  python scripts/imctl.py up           完整部署（启动服务、数据库、迁移）
-  python scripts/imctl.py build        构建所有组件
-  python scripts/imctl.py down         停止所有服务
-  python scripts/imctl.py restart      重启服务
-  python scripts/imctl.py status       查看服务状态
-  python scripts/imctl.py logs         查看服务日志
-  python scripts/imctl.py db reset     重置数据库
-  python scripts/imctl.py clean        清理构建产物
+场景命令:
+  python scripts/imctl.py dev              本地开发完整流程
+  python scripts/imctl.py sit              SIT 环境部署并验收
+  python scripts/imctl.py test fast        快速门控
+  python scripts/imctl.py test full        完整门控
+  python scripts/imctl.py test sit         SIT 门控
+  python scripts/imctl.py test release     发布门控
+  python scripts/imctl.py status           查看服务状态
+  python scripts/imctl.py logs <服务>      查看服务日志
+  python scripts/imctl.py down             停止所有服务
+
+高级命令:
+  python scripts/imctl.py advanced db reset --yes    重置数据库
+  python scripts/imctl.py advanced clean all --yes   清理所有产物
+  python scripts/imctl.py advanced build             高级构建
+  python scripts/imctl.py advanced doctor            环境检查
         """
     )
     parser.add_argument("--profile", choices=get_available_profiles(), default="local",
@@ -48,57 +57,108 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command")
 
-    # up command - 完整部署
-    up = sub.add_parser("up", help="完整部署：准备环境、启动中间件、初始化数据库、启动服务")
-    up_mode = up.add_mutually_exclusive_group()
-    up_mode.add_argument("--all", action="store_true", help="重新部署中间件和应用服务")
-    up_mode.add_argument("--server", action="store_true", help="只部署应用服务，不处理中间件和数据库")
-    up.add_argument("--no-build", action="store_true", help="启动服务时不在服务器上重新构建应用镜像")
-    up.add_argument("--dry-run", action="store_true", help="仅显示将要执行的操作，不实际执行")
+    # ========== Scene-driven commands (new) ==========
 
-    # build command - 构建
-    build = sub.add_parser("build", help="增量构建所有组件")
-    build.add_argument("--clean", action="store_true", help="构建前清理工作目录")
-    build.add_argument("--docker-only", action="store_true", help="只构建 Docker 镜像，跳过宿主机 Rust/Flutter 产物构建")
-    build.add_argument(
-        "--package-images",
-        action="store_true",
-        help="Docker 构建后将应用镜像保存到 build/dist/images，便于上传到服务器运行",
-    )
-    build.add_argument("--dry-run", action="store_true", help="仅显示将要执行的操作，不实际执行")
+    # dev command - Local development
+    dev = sub.add_parser("dev", help="本地开发完整流程：启动中间件、初始化数据库、启动服务")
+    dev.add_argument("--rebuild", action="store_true", help="强制重新构建")
+    dev.add_argument("--no-ai", action="store_true", help="不启动 AI 服务")
 
-    # down command - 停止服务
-    sub.add_parser("down", help="停止所有应用服务")
+    # sit command - SIT deployment
+    sit = sub.add_parser("sit", help="SIT 环境部署并验收")
+    sit.add_argument("--rebuild", action="store_true", help="强制重新构建")
+    sit.add_argument("--no-ai", action="store_true", help="不启动 AI 服务")
 
-    # restart command - 重启服务
-    restart = sub.add_parser("restart", help="重启应用服务")
-    restart.add_argument("services", nargs="*", help="指定要重启的服务（默认全部）")
+    # test command - Testing
+    test = sub.add_parser("test", help="运行测试")
+    test_sub = test.add_subparsers(dest="test_level")
+    test_sub.add_parser("fast", help="快速门控：Rust fmt/check/test + Flutter analyze/test + manifest")
+    test_sub.add_parser("full", help="完整门控：fast + integration + coverage")
+    test_sub.add_parser("sit", help="SIT 门控：deploy + smoke/backend/e2ee + report")
+    test_sub.add_parser("release", help="发布门控：full + sit + GO/NO-GO report")
 
-    # status command - 查看状态
+    # down command - Stop services
+    sub.add_parser("down", help="停止所有服务")
+
+    # status command - Show status
     sub.add_parser("status", help="查看服务状态")
 
-    # logs command - 查看日志
+    # logs command - Show logs
     logs = sub.add_parser("logs", help="查看服务日志")
     logs.add_argument("service", help="服务名称")
     logs.add_argument("--tail", type=int, default=100, help="显示最后N行日志")
     logs.add_argument("-f", "--follow", action="store_true", help="实时跟踪日志")
 
-    # db command - 数据库管理
-    db = sub.add_parser("db", help="数据库管理")
+    # ========== Advanced commands (hidden from main help) ==========
+
+    advanced = sub.add_parser("advanced", help="高级命令（需要 --yes 确认危险操作）")
+    advanced_sub = advanced.add_subparsers(dest="advanced_command")
+
+    # advanced build
+    adv_build = advanced_sub.add_parser("build", help="高级构建")
+    adv_build.add_argument("--clean", action="store_true", help="构建前清理工作目录")
+    adv_build.add_argument("--docker-only", action="store_true", help="只构建 Docker 镜像")
+    adv_build.add_argument("--package-images", action="store_true", help="打包镜像到 build/dist/images")
+    adv_build.add_argument("--dry-run", action="store_true", help="仅显示操作")
+
+    # advanced db
+    adv_db = advanced_sub.add_parser("db", help="数据库管理")
+    adv_db_sub = adv_db.add_subparsers(dest="db_command")
+    adv_db_sub.add_parser("check", help="检查数据库状态")
+    adv_db_sub.add_parser("migrate", help="执行数据库迁移")
+    adv_db_reset = adv_db_sub.add_parser("reset", help="重置数据库（清空后重新初始化）")
+    adv_db_reset.add_argument("--yes", action="store_true", help="自动确认危险操作")
+
+    # advanced clean
+    adv_clean = advanced_sub.add_parser("clean", help="清理构建产物或运行时文件")
+    adv_clean.add_argument("target", choices=["runtime", "work", "dist", "logs", "cache", "all", "source-pollution"],
+                           help="清理目标")
+    adv_clean.add_argument("--yes", action="store_true", help="自动确认危险操作")
+
+    # advanced doctor
+    advanced_sub.add_parser("doctor", help="检查环境和依赖")
+
+    # advanced restart
+    adv_restart = advanced_sub.add_parser("restart", help="重启应用服务")
+    adv_restart.add_argument("services", nargs="*", help="指定要重启的服务（默认全部）")
+
+    # ========== Legacy commands (backward compatibility) ==========
+
+    # up command - 完整部署 (legacy)
+    up = sub.add_parser("up", help="[兼容] 完整部署")
+    up_mode = up.add_mutually_exclusive_group()
+    up_mode.add_argument("--all", action="store_true", help="重新部署中间件和应用服务")
+    up_mode.add_argument("--server", action="store_true", help="只部署应用服务")
+    up.add_argument("--no-build", action="store_true", help="不重新构建")
+    up.add_argument("--dry-run", action="store_true", help="仅显示操作")
+
+    # build command - 构建 (legacy)
+    build = sub.add_parser("build", help="[兼容] 增量构建所有组件")
+    build.add_argument("--clean", action="store_true", help="构建前清理")
+    build.add_argument("--docker-only", action="store_true", help="只构建 Docker 镜像")
+    build.add_argument("--package-images", action="store_true", help="打包镜像")
+    build.add_argument("--dry-run", action="store_true", help="仅显示操作")
+
+    # restart command - 重启服务 (legacy)
+    restart = sub.add_parser("restart", help="[兼容] 重启应用服务")
+    restart.add_argument("services", nargs="*", help="指定要重启的服务")
+
+    # db command - 数据库管理 (legacy)
+    db = sub.add_parser("db", help="[兼容] 数据库管理")
     db_sub = db.add_subparsers(dest="db_command")
     db_sub.add_parser("check", help="检查数据库状态")
     db_sub.add_parser("migrate", help="执行数据库迁移")
-    db_reset = db_sub.add_parser("reset", help="重置数据库（清空后重新初始化）")
-    db_reset.add_argument("--yes", action="store_true", help="自动确认危险操作")
+    db_reset = db_sub.add_parser("reset", help="重置数据库")
+    db_reset.add_argument("--yes", action="store_true", help="自动确认")
 
-    # clean command - 清理
-    clean = sub.add_parser("clean", help="清理构建产物或运行时文件")
+    # clean command - 清理 (legacy)
+    clean = sub.add_parser("clean", help="[兼容] 清理构建产物")
     clean.add_argument("target", choices=["runtime", "work", "dist", "logs", "cache", "all", "source-pollution"],
                        help="清理目标")
-    clean.add_argument("--yes", action="store_true", help="自动确认危险操作")
+    clean.add_argument("--yes", action="store_true", help="自动确认")
 
-    # doctor command - 环境检查
-    sub.add_parser("doctor", help="检查环境和依赖")
+    # doctor command - 环境检查 (legacy)
+    sub.add_parser("doctor", help="[兼容] 环境检查")
 
     return parser
 
@@ -442,6 +502,250 @@ def _move_global_options(argv: list[str]) -> list[str]:
     return [*extracted, *normalized]
 
 
+def _cmd_dev(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False, dry_run: bool = False) -> None:
+    """Local development full cycle."""
+    from . import paths
+
+    include_ai = ctx.include_ai and not no_ai
+    services = normalize_services(ctx.enabled_services, include_ai=include_ai)
+
+    if dry_run:
+        print("[DRY-RUN] Would run local development cycle:")
+        print(f"  Profile: {ctx.profile}")
+        print(f"  Services: {services}")
+        print(f"  Docker build: {ctx.docker_build or rebuild}")
+        print(f"  Include AI: {include_ai}")
+        print(f"  Auto DB init: {ctx.auto_init_db}")
+        print(f"  Auto migrate: {ctx.auto_migrate}")
+        return
+
+    # Step 1: Start middleware
+    print("[DEV] Starting middleware...")
+    up_middleware(
+        ctx.config,
+        pull=ctx.docker_pull,
+        force_recreate=rebuild,
+        timeout_seconds=ctx.health_timeout,
+    )
+
+    # Step 2: Initialize and migrate database
+    if ctx.auto_init_db:
+        print("[DEV] Ensuring database...")
+        ensure_database(
+            ctx.config,
+            migrate=ctx.auto_migrate,
+            timeout_seconds=ctx.health_timeout,
+        )
+
+    # Step 3: Start application services
+    print("[DEV] Starting application services...")
+    up_services(
+        ctx.config,
+        services,
+        build=ctx.docker_build or rebuild,
+        pull=ctx.docker_pull,
+        force_recreate=rebuild,
+        no_deps=False,
+        include_ai=include_ai,
+        skip_middleware=True,
+        skip_db=True,
+        skip_migrations=True,
+        no_wait=not ctx.wait_for_ready,
+        timeout_seconds=ctx.health_timeout,
+    )
+
+    # Step 4: Print URLs
+    print("\n[DEV] Deployment complete!")
+    print(f"  API:     {ctx.api_base}")
+    print(f"  WS:      {ctx.ws_base}")
+    print(f"  Web:     {ctx.web_base}")
+    print(f"  Admin:   {ctx.admin_base}")
+    print(f"  Profile: {ctx.profile}")
+
+
+def _cmd_sit(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False, dry_run: bool = False) -> None:
+    """SIT environment deployment and acceptance."""
+    import subprocess
+
+    include_ai = ctx.include_ai and not no_ai
+    services = normalize_services(ctx.enabled_services, include_ai=include_ai)
+
+    if dry_run:
+        print("[DRY-RUN] Would run SIT deployment:")
+        print(f"  Profile: {ctx.profile}")
+        print(f"  Services: {services}")
+        print(f"  Docker build: True")
+        print(f"  Include AI: {include_ai}")
+        return
+
+    # Step 1: Build release Docker images
+    print("[SIT] Building release Docker images...")
+    build_options = BuildOptions(
+        profile="release",
+        clean=rebuild,
+        skip_rust=False,
+        skip_web=False,
+        skip_desktop=True,
+        skip_spring_ai=not include_ai,
+        docker=True,
+        package_images=False,
+        parallel=ctx.parallel_build,
+    )
+    build_all(ctx.config, build_options)
+
+    # Step 2: Start middleware
+    print("[SIT] Starting middleware...")
+    up_middleware(
+        ctx.config,
+        pull=True,
+        force_recreate=rebuild,
+        timeout_seconds=ctx.health_timeout,
+    )
+
+    # Step 3: Initialize and migrate database
+    print("[SIT] Ensuring database...")
+    ensure_database(
+        ctx.config,
+        migrate=True,
+        timeout_seconds=ctx.health_timeout,
+    )
+
+    # Step 4: Start all application services
+    print("[SIT] Starting application services...")
+    up_services(
+        ctx.config,
+        services,
+        build=True,
+        pull=True,
+        force_recreate=rebuild,
+        include_ai=include_ai,
+        skip_middleware=True,
+        skip_db=True,
+        skip_migrations=True,
+        timeout_seconds=ctx.health_timeout,
+    )
+
+    # Step 5: Run tests
+    print("[SIT] Running SIT tests...")
+    test_cmd = [sys.executable, str(PROJECT_ROOT / "tests" / "test.py"), "sit"]
+    result = subprocess.run(test_cmd, cwd=str(PROJECT_ROOT))
+
+    if result.returncode == 0:
+        print("\n[SIT] PASS - All tests passed")
+    else:
+        print("\n[SIT] FAIL - Some tests failed")
+        raise SystemExit(1)
+
+
+def _cmd_test(level: str, ctx: RuntimeContext) -> None:
+    """Run tests at specified level."""
+    import subprocess
+
+    test_script = PROJECT_ROOT / "tests" / "test.py"
+
+    if level == "fast":
+        # Rust fmt/check/test + Flutter analyze/test + manifest
+        steps = [
+            ("Rust", [sys.executable, str(test_script), "rust"]),
+            ("Flutter", [sys.executable, str(test_script), "flutter"]),
+            ("Manifest", [sys.executable, str(test_script), "manifest"]),
+        ]
+    elif level == "full":
+        # fast + integration + coverage
+        steps = [
+            ("PR Fast", [sys.executable, str(test_script), "pr-fast"]),
+            ("Coverage", [sys.executable, str(test_script), "coverage"]),
+        ]
+    elif level == "sit":
+        # Deploy SIT stack + run SIT tests
+        steps = [
+            ("SIT Gate", [sys.executable, str(test_script), "sit"]),
+        ]
+    elif level == "release":
+        # Full + SIT + GO/NO-GO report
+        steps = [
+            ("Main Full", [sys.executable, str(test_script), "main-full"]),
+            ("Gray Release", [
+                sys.executable, str(test_script), "gray-release",
+                "--api-base", ctx.api_base,
+                "--db-url", ctx.db_url,
+            ]),
+        ]
+    else:
+        raise SystemExit(f"Unknown test level: {level}")
+
+    print(f"[TEST] Running {level} tests...")
+    for name, cmd in steps:
+        print(f"\n[TEST] Step: {name}")
+        result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
+        if result.returncode != 0:
+            print(f"\n[TEST] FAIL - {name} failed")
+            raise SystemExit(1)
+
+    print(f"\n[TEST] PASS - All {level} tests passed")
+
+
+def _dispatch_advanced(args, profile) -> None:
+    """Dispatch advanced commands."""
+    env_file = args.env_file
+
+    if args.advanced_command == "doctor":
+        _run_doctor(env_file)
+        return
+
+    if args.advanced_command == "clean":
+        _clean(args.target, yes=args.yes)
+        return
+
+    if args.advanced_command == "build":
+        runtime = ensure_runtime(env_file)
+        options = BuildOptions(
+            profile=profile.build_profile,
+            clean=args.clean,
+            skip_rust=args.docker_only,
+            skip_web=args.docker_only,
+            skip_desktop=args.docker_only,
+            skip_spring_ai=not profile.include_ai,
+            docker=profile.docker_build,
+            package_images=args.package_images,
+            parallel=profile.parallel_build,
+        )
+
+        if args.dry_run:
+            print("[DRY-RUN] Would build with options:")
+            print(f"  Profile: {options.profile}")
+            print(f"  Docker: {options.docker}")
+            print(f"  Docker only: {args.docker_only}")
+            print(f"  Package images: {options.package_images}")
+            print(f"  Include AI: {profile.include_ai}")
+            return
+
+        build_all(runtime.config, options)
+        return
+
+    if args.advanced_command == "db":
+        runtime = ensure_runtime(env_file)
+        config = runtime.config
+        if args.db_command in {None, "check"}:
+            check_database(config, timeout_seconds=profile.health_timeout)
+        elif args.db_command == "reset":
+            _require_yes(args, "Database reset will delete all data. Re-run with --yes to confirm.")
+            reset_database(config, assume_yes=args.yes, timeout_seconds=profile.health_timeout)
+        elif args.db_command == "migrate":
+            migrate_database(config, timeout_seconds=profile.health_timeout)
+        return
+
+    if args.advanced_command == "restart":
+        runtime = ensure_runtime(env_file)
+        config = runtime.config
+        services = normalize_services(args.services if args.services else profile.default_services, include_ai=profile.include_ai)
+        restart_app_services(config, services, no_wait=False, timeout_seconds=profile.health_timeout)
+        return
+
+    print("Unknown advanced command. Use 'python scripts/imctl.py advanced --help'")
+    raise SystemExit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     effective_argv = _move_global_options(sys.argv[1:] if argv is None else argv)
@@ -453,12 +757,57 @@ def main(argv: list[str] | None = None) -> None:
 
     # Load profile
     profile = load_profile(args.profile)
+    activate_profile_environment(profile)
 
     # Override profile settings with CLI flags
     if args.verbose:
         profile.verbose = True
 
     env_file = args.env_file
+
+    # ========== Scene-driven commands (new) ==========
+
+    if args.command == "dev":
+        ctx = create_context(args.profile, env_file, verbose=args.verbose)
+        _cmd_dev(ctx, rebuild=args.rebuild, no_ai=args.no_ai, dry_run=args.dry_run)
+        return
+
+    if args.command == "sit":
+        ctx = create_context(args.profile, env_file, verbose=args.verbose)
+        _cmd_sit(ctx, rebuild=args.rebuild, no_ai=args.no_ai, dry_run=args.dry_run)
+        return
+
+    if args.command == "test":
+        if args.test_level is None:
+            # Default to fast
+            args.test_level = "fast"
+        ctx = create_context(args.profile, env_file, verbose=args.verbose)
+        _cmd_test(args.test_level, ctx)
+        return
+
+    if args.command == "down":
+        runtime = ensure_runtime(env_file)
+        down_services(runtime.config, None)
+        return
+
+    if args.command == "status":
+        runtime = ensure_runtime(env_file)
+        status_services(runtime.config, None)
+        return
+
+    if args.command == "logs":
+        runtime = ensure_runtime(env_file)
+        service = normalize_services([args.service], include_ai=True)[0]
+        service_logs(runtime.config, service, tail=args.tail, follow=args.follow)
+        return
+
+    # ========== Advanced commands ==========
+
+    if args.command == "advanced":
+        _dispatch_advanced(args, profile)
+        return
+
+    # ========== Legacy commands (backward compatibility) ==========
 
     if args.command == "doctor":
         _run_doctor(env_file)
@@ -548,22 +897,9 @@ def main(argv: list[str] | None = None) -> None:
         print(f"[UP] Deployment complete with profile: {profile.profile}")
         return
 
-    if args.command == "down":
-        down_services(config, None)
-        return
-
     if args.command == "restart":
         services = normalize_services(args.services if args.services else profile.default_services, include_ai=profile.include_ai)
         restart_app_services(config, services, no_wait=False, timeout_seconds=profile.health_timeout)
-        return
-
-    if args.command == "status":
-        status_services(config, None)
-        return
-
-    if args.command == "logs":
-        service = normalize_services([args.service], include_ai=True)[0]
-        service_logs(config, service, tail=args.tail, follow=args.follow)
         return
 
     if args.command == "db":

@@ -61,12 +61,13 @@ def _ensure_runtime_compose() -> list:
                 critical=True,
             )
         ]
+    # Use imctl entry point to generate runtime compose
     result = run_step(
         "Generate runtime compose",
         [
             PYTHON,
-            "-c",
-            "from deploy_utils import prepare_runtime_files; prepare_runtime_files()",
+            str(ROOT / "scripts" / "imctl.py"),
+            "advanced", "doctor",
         ],
         cwd=ROOT,
         timeout=120,
@@ -86,6 +87,8 @@ def _ensure_runtime_compose() -> list:
 
 def _compose_base(env: dict[str, str] | None = None) -> list[str]:
     """Build docker compose base command using generated runtime compose."""
+    # Ensure runtime compose exists
+    _ensure_runtime_compose()
     return [
         "docker", "compose",
         "-f", str(RUNTIME_COMPOSE),
@@ -157,17 +160,26 @@ def manifest_fast() -> list:
     ]
 
 
+def spring_ai_fast() -> list:
+    return [
+        run_step(
+            "Spring AI tests",
+            [PYTHON, str(TESTS_DIR / "test.py"), "spring-ai"],
+            cwd=ROOT,
+            timeout=1200,
+        )
+    ]
+
+
 def main_full_dependency_env() -> dict[str, str]:
+    # Get runtime context for auto-derived URLs
+    ctx = _get_runtime_context()
     mysql_port = os.environ.get("IM_MAIN_FULL_MYSQL_PORT", "13306")
     redis_port = os.environ.get("IM_MAIN_FULL_REDIS_PORT", "16379")
-    mysql_password = os.environ.get("MYSQL_ROOT_PASSWORD")
-    redis_password = os.environ.get("REDIS_PASSWORD")
-    if not mysql_password:
-        raise SystemExit("MYSQL_ROOT_PASSWORD environment variable is not set")
-    if not redis_password:
-        raise SystemExit("REDIS_PASSWORD environment variable is not set")
+    mysql_password = ctx.mysql_root_password
+    redis_password = ctx.redis_password
     mysql_url = f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db"
-    redis_url = f"redis://:{redis_password}@127.0.0.1:{redis_port}/0"
+    redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
     return {
         "COMPOSE_PROJECT_NAME": os.environ.get("IM_MAIN_FULL_COMPOSE_PROJECT", "im-main-full-gate"),
         "MYSQL_PORT": mysql_port,
@@ -212,7 +224,7 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
         if "127.0.0.1:3306" not in db_url and "localhost:3306" not in db_url
         else f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db",
     )
-    redis_url = f"redis://:{redis_password}@127.0.0.1:{redis_port}/0"
+    redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
     return {
         "COMPOSE_PROJECT_NAME": os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate"),
         "MYSQL_PORT": mysql_port,
@@ -271,10 +283,11 @@ def dependency_steps(env: dict[str, str]) -> list:
             env=env,
         )
     )
+    # Use imctl for migrations (unified entry point)
     results.append(
         run_step(
             "Main Full migrations",
-            [PYTHON, str(ROOT / "scripts" / "imctl.py"), "db", "migrate"],
+            [PYTHON, str(ROOT / "scripts" / "imctl.py"), "advanced", "db", "migrate"],
             cwd=ROOT,
             timeout=300,
             env=env,
@@ -286,13 +299,13 @@ def dependency_steps(env: dict[str, str]) -> list:
 def pr_fast() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    return rust_fast(env) + flutter_fast(env) + manifest_fast()
+    return rust_fast(env) + flutter_fast(env) + spring_ai_fast() + manifest_fast()
 
 
 def main_full() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    results = rust_fast(env) + flutter_fast(env) + manifest_fast()
+    results = rust_fast(env) + flutter_fast(env) + spring_ai_fast() + manifest_fast()
     dep_env = {**env, **main_full_dependency_env()}
     results.extend(dependency_steps(dep_env))
     results.append(
@@ -517,38 +530,46 @@ def gray_signoff(
     return results
 
 
+def _get_runtime_context():
+    """Get runtime context from deployment system."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from deploy_system.context import load_context
+    return load_context()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["pr-fast", "main-full", "gray-release", "gray-signoff"], required=True)
     parser.add_argument("--write-report", default=str(ROOT / "build" / "reports" / "gray-gate-report.md"))
-    parser.add_argument("--base-url", default=os.environ.get("IM_API_BASE", "http://localhost:8082"))
-    parser.add_argument(
-        "--db-url",
-        default=os.environ.get(
-            "IM_DB_URL",
-            "mysql://root:root123@127.0.0.1:3306/service_message_service_db",
-        ),
-    )
+    parser.add_argument("--base-url", default=None, help="API base URL (auto-derived if not set)")
+    parser.add_argument("--db-url", default=None, help="Database URL (auto-derived if not set)")
     parser.add_argument("--env", default="local-gray", help="Gray environment name")
-    parser.add_argument("--ws-base", default=os.environ.get("IM_WS_BASE", ""), help="WebSocket base URL")
-    parser.add_argument("--redis-url", default=os.environ.get("REDIS_URL", ""), help="Redis URL")
+    parser.add_argument("--ws-base", default=None, help="WebSocket base URL (auto-derived if not set)")
+    parser.add_argument("--redis-url", default=None, help="Redis URL (auto-derived if not set)")
     parser.add_argument("--operator", default=os.environ.get("USER", "unknown"), help="Operator name")
     parser.add_argument("--continue-on-error", action="store_true", help="Continue on error")
     args = parser.parse_args()
+
+    # Auto-derive URLs from runtime context if not provided
+    ctx = _get_runtime_context()
+    base_url = args.base_url or ctx.api_base
+    db_url = args.db_url or ctx.db_url
+    ws_base = args.ws_base or ctx.ws_base
+    redis_url = args.redis_url or ctx.redis_url
 
     if args.mode == "pr-fast":
         results = pr_fast()
     elif args.mode == "main-full":
         results = main_full()
     elif args.mode == "gray-release":
-        results = gray_release(args.base_url, args.db_url)
+        results = gray_release(base_url, db_url)
     elif args.mode == "gray-signoff":
         results = gray_signoff(
             env=args.env,
-            api_base=args.base_url,
-            ws_base=args.ws_base,
-            db_url=args.db_url,
-            redis_url=args.redis_url,
+            api_base=base_url,
+            ws_base=ws_base,
+            db_url=db_url,
+            redis_url=redis_url,
             operator=args.operator,
             continue_on_error=args.continue_on_error,
         )

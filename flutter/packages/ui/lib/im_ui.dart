@@ -17,3 +17,4 @@ export 'src/widgets/gradient_background.dart';
 export 'src/layouts/layouts.dart';
 export 'src/widgets/animated_entrance.dart';
 export 'src/widgets/gradient_button.dart';
+export 'src/widgets/wechat_context_menu.dart';

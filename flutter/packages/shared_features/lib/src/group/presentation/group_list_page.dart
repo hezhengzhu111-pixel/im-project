@@ -67,76 +67,79 @@ class _GroupListPageState extends ConsumerState<GroupListPage> {
 
     return ColoredBox(
       color: ImTokens.wechatPageBg,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            if (!isCompact)
-              SizedBox(
-                width: 304,
-                child: GlassPanel(
-                  child: _GroupListPanel(
-                    groups: groupState.groups,
-                    isLoading: groupState.isLoading,
-                    selectedGroupId: groupState.selectedGroupId,
-                    onGroupTap: _selectGroup,
-                    sessions: groupSessions,
+      child: Row(
+        children: [
+          if (!isCompact)
+            Container(
+              width: 280,
+              decoration: const BoxDecoration(
+                color: ImTokens.wechatPanelBg,
+                border: Border(
+                  right: BorderSide(
+                    color: ImTokens.wechatDivider,
+                    width: 0.5,
                   ),
                 ),
               ),
-            if (!isCompact) const SizedBox(width: 18),
-            Expanded(
-              child: GlassPanel(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Text(
-                            loc.navGroups,
-                            style: Theme.of(context)
-                                .textTheme
-                                .headlineSmall
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                ),
-                          ),
-                          const SizedBox(width: 18),
-                          IconButton(
-                            icon: const Icon(Icons.search_outlined),
-                            onPressed: () => showDialog(
-                              context: context,
-                              builder: (_) => const JoinGroupDialog(),
-                            ),
-                            tooltip: loc.joinGroupTooltip,
-                          ),
-                          PrimarySolidButton(
-                            label: loc.groupCreateTooltip,
-                            icon: Icons.add,
-                            compact: true,
-                            onPressed: () => context.push('/groups/create'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Expanded(
-                      child: _buildBody(
-                        context,
-                        groupState,
-                        isCompact,
-                        groupSessions,
-                      ),
-                    ),
-                  ],
-                ),
+              child: _GroupListPanel(
+                groups: groupState.groups,
+                isLoading: groupState.isLoading,
+                selectedGroupId: groupState.selectedGroupId,
+                onGroupTap: _selectGroup,
+                sessions: groupSessions,
               ),
             ),
-          ],
-        ),
+          Expanded(
+            child: Container(
+              color: ImTokens.wechatPageBg,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Text(
+                          loc.navGroups,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 16,
+                            color: ImTokens.wechatTextPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 18),
+                        IconButton(
+                          icon: const Icon(Icons.search_outlined),
+                          onPressed: () => showDialog(
+                            context: context,
+                            builder: (_) => const JoinGroupDialog(),
+                          ),
+                          tooltip: loc.joinGroupTooltip,
+                        ),
+                        PrimarySolidButton(
+                          label: loc.groupCreateTooltip,
+                          icon: Icons.add,
+                          compact: true,
+                          onPressed: () => context.push('/groups/create'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Expanded(
+                    child: _buildBody(
+                      context,
+                      groupState,
+                      isCompact,
+                      groupSessions,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

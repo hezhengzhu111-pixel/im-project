@@ -25,59 +25,68 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final viewportWidth = MediaQuery.of(context).size.width;
     final isCompact = viewportWidth < ImTokens.breakpointMobile;
-    final horizontalMargin = isCompact ? 10.0 : 16.0;
+    final horizontalMargin = isCompact ? 12.0 : 18.0;
     final maxWidth = isCompact
-        ? (viewportWidth - horizontalMargin * 2).clamp(180.0, 560.0)
-        : (viewportWidth * 0.58).clamp(260.0, 560.0);
+        ? (viewportWidth - horizontalMargin * 2).clamp(180.0, 520.0)
+        : (viewportWidth * 0.55).clamp(240.0, 520.0);
     final senderLabel = _senderLabel;
 
-    return Align(
-      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        margin: EdgeInsets.symmetric(
-          vertical: 5,
-          horizontal: horizontalMargin,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          textDirection: isMe ? TextDirection.rtl : TextDirection.ltr,
-          children: [
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        vertical: 6,
+        horizontal: horizontalMargin,
+      ),
+      child: Row(
+        mainAxisAlignment:
+            isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!isMe) ...[
             _Avatar(
               avatar: message.senderAvatar,
               fallback: message.senderName ?? message.senderId,
             ),
             const SizedBox(width: 8),
-            Flexible(
-              child: Column(
-                crossAxisAlignment:
-                    isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (senderLabel != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8, bottom: 3),
-                      child: Text(
-                        senderLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: ImTokens.wechatTextSecondary,
-                              fontWeight: FontWeight.w400,
-                            ),
-                      ),
+          ],
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: Column(
+              crossAxisAlignment:
+                  isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (senderLabel != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 2),
+                    child: Text(
+                      senderLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: ImTokens.wechatTextSecondary,
+                            fontWeight: FontWeight.w400,
+                            fontSize: 12,
+                          ),
                     ),
-                  _BubbleWithArrow(
-                    isMe: isMe,
-                    color: _bubbleColor(context),
-                    child: _buildMessageContent(context),
                   ),
-                ],
-              ),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _bubbleColor(context),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: _buildMessageContent(context),
+                ),
+              ],
+            ),
+          ),
+          if (isMe) ...[
+            const SizedBox(width: 8),
+            _Avatar(
+              avatar: message.senderAvatar,
+              fallback: message.senderName ?? message.senderId,
             ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -123,7 +132,7 @@ class MessageBubble extends StatelessWidget {
                   loc.chatRecalled,
                   style: TextStyle(
                     color: ImTokens.wechatTextSecondary,
-                    fontSize: 15,
+                    fontSize: 14,
                     fontStyle: FontStyle.italic,
                   ),
                 ),
@@ -145,7 +154,7 @@ class MessageBubble extends StatelessWidget {
                     color: isMe
                         ? ImTokens.wechatTextPrimary
                         : const Color(0xFFBA3247),
-                    fontSize: 15,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -161,26 +170,26 @@ class MessageBubble extends StatelessWidget {
                   message.content,
                   style: TextStyle(
                     color: ImTokens.wechatTextPrimary,
-                    fontSize: 15,
-                    height: 1.38,
+                    fontSize: 14,
+                    height: 1.4,
                   ),
                 ),
             },
           if (!recalled && isMedia) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             if (message.encrypted == true && hasE2eeMetadata)
               MessageBubbleE2eeBadge(isMe: isMe)
             else
               const _MediaProtectionLabel(),
           ],
-          const SizedBox(height: 4),
+          const SizedBox(height: 3),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 _formatTime(message.sendTime),
                 style: TextStyle(
-                  color: ImTokens.wechatTextSecondary,
+                  color: ImTokens.wechatTextTertiary,
                   fontSize: 11,
                 ),
               ),
@@ -261,7 +270,28 @@ class MessageBubble extends StatelessWidget {
   String _formatTime(String time) {
     try {
       final dt = DateTime.parse(time);
-      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+      final now = DateTime.now();
+      final hour = dt.hour.toString().padLeft(2, '0');
+      final minute = dt.minute.toString().padLeft(2, '0');
+
+      if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+        return '$hour:$minute';
+      }
+
+      final yesterday = now.subtract(const Duration(days: 1));
+      if (dt.year == yesterday.year &&
+          dt.month == yesterday.month &&
+          dt.day == yesterday.day) {
+        return '昨天 $hour:$minute';
+      }
+
+      final weekday = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      final diff = now.difference(dt).inDays;
+      if (diff < 7) {
+        return '${weekday[dt.weekday - 1]} $hour:$minute';
+      }
+
+      return '$hour:$minute';
     } catch (_) {
       return time;
     }
@@ -358,106 +388,5 @@ class _Avatar extends StatelessWidget {
             )
           : null,
     );
-  }
-}
-
-class _BubbleWithArrow extends StatelessWidget {
-  const _BubbleWithArrow({
-    required this.isMe,
-    required this.color,
-    required this.child,
-  });
-
-  final bool isMe;
-  final Color color;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final border = Border.all(color: ImTokens.wechatDivider);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      textDirection: isMe ? TextDirection.rtl : TextDirection.ltr,
-      children: [
-        _Arrow(color: color, isMe: isMe),
-        Flexible(
-          child: Container(
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(4),
-              border: isMe ? null : border,
-            ),
-            child: child,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _Arrow extends StatelessWidget {
-  const _Arrow({required this.color, required this.isMe});
-
-  final Color color;
-  final bool isMe;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: const Size(7, 10),
-      painter: _ArrowPainter(
-        color: color,
-        borderColor: isMe ? null : ImTokens.wechatDivider,
-        isMe: isMe,
-      ),
-    );
-  }
-}
-
-class _ArrowPainter extends CustomPainter {
-  const _ArrowPainter({
-    required this.color,
-    required this.isMe,
-    this.borderColor,
-  });
-
-  final Color color;
-  final Color? borderColor;
-  final bool isMe;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path();
-    if (isMe) {
-      path
-        ..moveTo(0, 0)
-        ..lineTo(size.width, 5)
-        ..lineTo(0, 10)
-        ..close();
-    } else {
-      path
-        ..moveTo(size.width, 0)
-        ..lineTo(0, 5)
-        ..lineTo(size.width, 10)
-        ..close();
-    }
-    canvas.drawPath(path, Paint()..color = color);
-    if (borderColor != null) {
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = borderColor!
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _ArrowPainter oldDelegate) {
-    return oldDelegate.color != color ||
-        oldDelegate.borderColor != borderColor ||
-        oldDelegate.isMe != isMe;
   }
 }

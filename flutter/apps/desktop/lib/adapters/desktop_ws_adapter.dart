@@ -140,14 +140,14 @@ class DesktopWsAdapter implements WsClientPort {
   void send(Map<String, dynamic> message) {
     if (_socket == null || !_isConnected) {
       // Don't throw; just log and discard the message.
-      AppLogger.instance.warn('WebSocket not connected, message dropped');
+      AppLogger().warn('WebSocket not connected, message dropped');
       return;
     }
 
     try {
       _socket!.add(jsonEncode(message));
     } catch (e, st) {
-      AppLogger.instance.error('Failed to send WebSocket message', e, st);
+      AppLogger().error('Failed to send WebSocket message', e, st);
     }
   }
 
@@ -196,7 +196,7 @@ class DesktopWsAdapter implements WsClientPort {
           return;
         }
       } catch (e, st) {
-        AppLogger.instance.error('WS ticket refresh failed', e, st, 'ws');
+        AppLogger().error('WS ticket refresh failed', e, st, 'ws');
       }
       _isConnected = false;
       _updateConnectionState(WsConnectionState.disconnected);

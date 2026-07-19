@@ -1,8 +1,9 @@
-use redis::streams::StreamReadReply;
+use redis::streams::{StreamAutoClaimOptions, StreamAutoClaimReply, StreamReadReply};
+use redis::Commands;
 
-const EVENT_ID_FIELD: &str = "eventId";
-const CONVERSATION_ID_FIELD: &str = "conversationId";
 const PAYLOAD_FIELD: &str = "payload";
+const CLAIM_MIN_IDLE_MS: u64 = 60_000;
+const MAX_DELIVERY_ATTEMPTS: i64 = 5;
 
 #[derive(Debug)]
 pub struct StreamEvent {
@@ -40,29 +41,6 @@ pub fn ensure_group(
     }
 }
 
-pub fn append_event_cmd(
-    pipe: &mut redis::Pipeline,
-    stream_key: &str,
-    stream_max_len: usize,
-    event_id: &str,
-    conversation_id: &str,
-    payload: &str,
-) {
-    pipe.cmd("XADD")
-        .arg(stream_key)
-        .arg("MAXLEN")
-        .arg("~")
-        .arg(stream_max_len.max(1))
-        .arg("*")
-        .arg(EVENT_ID_FIELD)
-        .arg(event_id)
-        .arg(CONVERSATION_ID_FIELD)
-        .arg(conversation_id)
-        .arg(PAYLOAD_FIELD)
-        .arg(payload)
-        .ignore();
-}
-
 pub fn read_group_events(
     redis: &mut redis::Connection,
     stream: &str,
@@ -87,7 +65,113 @@ pub fn read_group_events(
             break;
         }
     }
+    let claimed: StreamAutoClaimReply = redis.xautoclaim_options(
+        stream,
+        group,
+        consumer,
+        CLAIM_MIN_IDLE_MS,
+        "0-0",
+        StreamAutoClaimOptions::default().count(count.max(1)),
+    )?;
+    let claimed = claimed
+        .claimed
+        .into_iter()
+        .map(|id| {
+            let payload = id.get::<String>(PAYLOAD_FIELD).unwrap_or_default();
+            StreamEvent {
+                stream_id: id.id,
+                payload,
+            }
+        })
+        .collect::<Vec<_>>();
+    let (stale_ids, ready) = split_stale_events(claimed);
+    if !stale_ids.is_empty() {
+        ack_stale(redis, stream, group, &stale_ids)?;
+    }
+    if !ready.is_empty() {
+        return Ok(ready);
+    }
     read_group_events_from(redis, stream, group, consumer, count, block_ms, ">")
+}
+
+pub fn append_event_once_cmd(
+    pipe: &mut redis::Pipeline,
+    stream_key: &str,
+    stream_max_len: usize,
+    event_id: &str,
+    conversation_id: &str,
+    payload: &str,
+) {
+    pipe.cmd("EVAL")
+        .arg("if redis.call('EXISTS',KEYS[1])==1 then return '' end; local id=redis.call('XADD',ARGV[1],'MAXLEN','~',ARGV[2],'*','eventId',ARGV[3],'conversationId',ARGV[4],'payload',ARGV[5]); redis.call('SET',KEYS[1],'1','EX',604800); return id")
+        .arg(1)
+        .arg(format!("{stream_key}:published:{event_id}"))
+        .arg(stream_key)
+        .arg(stream_max_len.max(1))
+        .arg(event_id)
+        .arg(conversation_id)
+        .arg(payload)
+        .ignore();
+}
+
+pub fn clear_failure(
+    redis: &mut redis::Connection,
+    stream: &str,
+    stream_id: &str,
+) -> redis::RedisResult<()> {
+    let _: i64 = redis.hdel(failure_key(stream), stream_id)?;
+    Ok(())
+}
+
+pub fn record_failure(
+    redis: &mut redis::Connection,
+    stream: &str,
+    group: &str,
+    event: &StreamEvent,
+    error: &str,
+) -> redis::RedisResult<bool> {
+    let attempts: i64 = redis.hincr(failure_key(stream), &event.stream_id, 1_i64)?;
+    if attempts < MAX_DELIVERY_ATTEMPTS {
+        return Ok(false);
+    }
+    dead_letter(redis, stream, group, event, error, attempts)?;
+    clear_failure(redis, stream, &event.stream_id)?;
+    Ok(true)
+}
+
+pub fn dead_letter(
+    redis: &mut redis::Connection,
+    stream: &str,
+    group: &str,
+    event: &StreamEvent,
+    error: &str,
+    attempts: i64,
+) -> redis::RedisResult<()> {
+    let error = error.chars().take(500).collect::<String>();
+    let _: String = redis::cmd("XADD")
+        .arg(format!("{stream}:dlq"))
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(10_000)
+        .arg("*")
+        .arg("sourceStream")
+        .arg(stream)
+        .arg("sourceGroup")
+        .arg(group)
+        .arg("sourceId")
+        .arg(&event.stream_id)
+        .arg("attempts")
+        .arg(attempts)
+        .arg(PAYLOAD_FIELD)
+        .arg(&event.payload)
+        .arg("error")
+        .arg(error)
+        .query(redis)?;
+    Ok(())
+}
+
+fn failure_key(stream: &str) -> String {
+    format!("{stream}:delivery-attempts")
 }
 
 pub fn ack(

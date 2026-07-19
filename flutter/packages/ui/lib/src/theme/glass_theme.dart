@@ -53,16 +53,10 @@ class GlassTheme extends ThemeExtension<GlassTheme> {
   final Color inputBackground;
 
   static final light = GlassTheme(
-    cardBackground: const Color(0xCCFFFFFF),
-    cardBorder: const Color(0x4DFFFFFF),
-    softShadow: [
-      BoxShadow(
-        color: Colors.black.withValues(alpha: 0.03),
-        blurRadius: 0,
-        offset: Offset.zero,
-      ),
-    ],
-    pageRadius: 4,
+    cardBackground: const Color(0xFFFFFFFF),
+    cardBorder: ImTokens.wechatDivider,
+    softShadow: const [],
+    pageRadius: 0,
     controlRadius: 4,
     accentGradient: const LinearGradient(
       colors: [
@@ -75,7 +69,7 @@ class GlassTheme extends ThemeExtension<GlassTheme> {
     segmentedBackground: const Color(0xFFF2F2F2),
     segmentedActiveBackground: ImTokens.wechatGreen,
     dividerColor: ImTokens.wechatDivider,
-    navHoverBackground: const Color(0xFFE9E9E9),
+    navHoverBackground: ImTokens.wechatHoverBg,
     blurIntensity: 0,
     gradientColors: const [
       ImTokens.pageBackground,
@@ -83,15 +77,15 @@ class GlassTheme extends ThemeExtension<GlassTheme> {
     ],
     neumorphicShadow: const [],
     animationDuration: const Duration(milliseconds: 200),
-    navBackground: Colors.white,
-    inputBackground: const Color(0xFFFFFFFF),
+    navBackground: ImTokens.wechatPanelBg,
+    inputBackground: ImTokens.wechatInputBg,
   );
 
   static final dark = GlassTheme(
     cardBackground: const Color(0xFF1F1F1F),
     cardBorder: const Color(0xFF343434),
     softShadow: const [],
-    pageRadius: 4,
+    pageRadius: 0,
     controlRadius: 4,
     accentGradient: const LinearGradient(
       colors: [ImTokens.wechatGreen, ImTokens.wechatGreenPressed],
@@ -109,8 +103,8 @@ class GlassTheme extends ThemeExtension<GlassTheme> {
     ],
     neumorphicShadow: const [],
     animationDuration: const Duration(milliseconds: 200),
-    navBackground: const Color(0xE61E1E1E),
-    inputBackground: const Color(0xB31E1E1E),
+    navBackground: const Color(0xFF1E1E1E),
+    inputBackground: const Color(0xFF2A2A2A),
   );
 
   @override

@@ -22,7 +22,7 @@ void main() {
       expect(UserEndpoints.register, '/api/user/register');
       expect(UserEndpoints.profile, '/api/user/profile');
       expect(UserEndpoints.search, '/api/user/search');
-      expect(UserEndpoints.logout, '/api/user/logout');
+      expect(UserEndpoints.logout, '/api/auth/logout');
       expect(UserEndpoints.heartbeat, '/api/user/heartbeat');
       expect(UserEndpoints.onlineStatus, '/api/user/online-status');
       expect(UserEndpoints.password, '/api/user/password');

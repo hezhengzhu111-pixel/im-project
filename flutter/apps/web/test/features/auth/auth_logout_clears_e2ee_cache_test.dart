@@ -85,6 +85,12 @@ class FakeWsClientPort implements WsClientPort {
 /// Fake HttpClientPort for testing.
 class FakeHttpClientPort implements HttpClientPort {
   @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {}
+
+  @override
   Future<ApiResponse<T>> get<T>(
     String path, {
     Map<String, dynamic>? queryParameters,

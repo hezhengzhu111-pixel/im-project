@@ -5,7 +5,7 @@ Full backend API simulation for the Rust-only SIT stack.
 Defaults:
   IM_API_BASE=http://localhost:8082
   IM_MYSQL_CONTAINER=sit-im-mysql-1
-  MYSQL_ROOT_PASSWORD=root123
+  MYSQL_ROOT_PASSWORD=(from runtime env)
 """
 
 from __future__ import annotations

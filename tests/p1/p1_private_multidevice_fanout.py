@@ -157,9 +157,20 @@ class APIClient:
 
     def request_encryption(self, session_id: str, identity_key: str,
                            signed_pre_key: str, payload_json: str) -> None:
+        payload = json.loads(payload_json) if payload_json else {}
+        payload.setdefault("version", RUST_E2EE_ENVELOPE_VERSION)
+        payload.setdefault(
+            "ephemeralPublicKey",
+            base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        )
+        payload.setdefault(
+            "ciphertext",
+            base64.b64encode(secrets.token_bytes(64)).decode("ascii"),
+        )
         self._post("/api/e2ee/request", {
             "sessionId": session_id, "identityKey": identity_key,
-            "signedPreKey": signed_pre_key, "requestPayloadJson": payload_json,
+            "signedPreKey": signed_pre_key,
+            "requestPayloadJson": json.dumps(payload),
         })
 
     def accept_encryption(self, session_id: str) -> None:

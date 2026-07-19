@@ -1,0 +1,34 @@
+# SIT 环境 profile
+# 用法: python scripts/imctl.py sit --profile sit
+
+environment: sit
+
+services:
+  default:
+    - im-server
+    - im-api-server
+    - im-frontend
+    - im-admin-server
+    - im-spring-ai
+  include_ai: true
+
+build:
+  docker: true
+  pull: true
+  parallel: true
+  profile: release
+
+database:
+  auto_init: true
+  auto_migrate: true
+
+health:
+  timeout: 300
+  wait: true
+
+logging:
+  verbose: false
+  debug: false
+
+reports:
+  generate: true

@@ -28,7 +28,7 @@ pub(crate) async fn internal_user_resource(
     OriginalUri(uri): OriginalUri,
     Path(user_id): Path<i64>,
 ) -> Result<Json<ApiResponse<AuthUserResourceDto>>, AppError> {
-    validate_internal_signature(&headers, "GET", uri.path(), &[], &state.config)?;
+    validate_internal_request(&state, &headers, "GET", uri.path(), &[]).await?;
     Ok(Json(ApiResponse::success(
         get_user_resource(&state, user_id).await?,
     )))
@@ -46,7 +46,7 @@ pub(crate) async fn internal_validate_token(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<TokenParseResultDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let token = body_text(&body);
     Ok(Json(ApiResponse::success(
         validate_access_token_result(&state, &token, state.config.token_revocation_check_enabled)
@@ -66,7 +66,7 @@ pub(crate) async fn internal_introspect(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<AuthIntrospectResultDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let token = body_text(&body);
     let parsed =
         validate_access_token_result(&state, &token, state.config.token_revocation_check_enabled)
@@ -100,7 +100,7 @@ pub(crate) async fn internal_check_permission(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<PermissionCheckResultDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let request: CheckPermissionRequest = required_json(&body)?;
     Ok(Json(ApiResponse::success(
         check_permission(&state, request).await?,
@@ -264,6 +264,9 @@ pub(crate) fn validate_internal_signature(
         .ok_or_else(|| AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()))?;
     let nonce = header_value(headers, INTERNAL_NONCE_HEADER)
         .ok_or_else(|| AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()))?;
+    if nonce.is_empty() || nonce.len() > 128 {
+        return Err(AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()));
+    }
     let signature = header_value(headers, INTERNAL_SIGN_HEADER)
         .ok_or_else(|| AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()))?;
     let timestamp = ts
@@ -275,6 +278,37 @@ pub(crate) fn validate_internal_signature(
     let body_hash = sha256_base64_url(body);
     let canonical = internal_canonical(method, path, &body_hash, &ts, &nonce);
     if !verify_hmac(&config.internal_secret, &canonical, &signature)? {
+        return Err(AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate_internal_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(), AppError> {
+    validate_internal_signature(headers, method, path, body, &state.config)?;
+    let nonce = header_value(headers, INTERNAL_NONCE_HEADER)
+        .ok_or_else(|| AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()))?;
+    let nonce_hash = sha256_base64_url(nonce.as_bytes());
+    let ttl_ms = state
+        .config
+        .internal_max_skew_ms
+        .saturating_mul(2)
+        .max(60_000);
+    let mut redis = state.redis_manager.clone();
+    let claimed: Option<String> = redis::cmd("SET")
+        .arg(format!("internal:nonce:{nonce_hash}"))
+        .arg("1")
+        .arg("PX")
+        .arg(ttl_ms)
+        .arg("NX")
+        .query_async(&mut redis)
+        .await?;
+    if claimed.is_none() {
         return Err(AppError::Unauthorized("INTERNAL_AUTH_REJECTED".to_string()));
     }
     Ok(())

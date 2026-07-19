@@ -26,31 +26,13 @@ public class TaskRouter {
         this.ragQueryHandler = ragQueryHandler;
     }
 
-    public void handleSummary(Map<String, String> fields) {
-        startVirtualThread(() -> summaryHandler.handle(fields),
-                "summary-" + fields.getOrDefault("taskId", "?"));
-    }
-
-    public void handleAutoReply(Map<String, String> fields) {
-        startVirtualThread(() -> autoReplyHandler.handle(fields),
-                "reply-" + fields.getOrDefault("taskId", "?"));
-    }
-
-    public void handleRagParse(Map<String, String> fields) {
-        startVirtualThread(() -> ragParseHandler.handle(fields),
-                "parse-" + fields.getOrDefault("docId", "?"));
-    }
-
-    public void handleRagQuery(Map<String, String> fields) {
-        startVirtualThread(() -> ragQueryHandler.handle(fields),
-                "ragq-" + fields.getOrDefault("taskId", "?"));
-    }
-
-    private void startVirtualThread(Runnable task, String name) {
-        Thread.ofVirtual()
-                .name(name)
-                .uncaughtExceptionHandler((t, ex) ->
-                        System.err.println("[VT][" + t.getName() + "] unhandled: " + ex.getMessage()))
-                .start(task);
+    public void route(Map<String, String> fields) {
+        String taskType = fields.getOrDefault("taskType", "");
+        switch (TaskType.fromValue(taskType)) {
+            case SUMMARY -> summaryHandler.handle(fields);
+            case AUTO_REPLY -> autoReplyHandler.handle(fields);
+            case RAG_PARSE -> ragParseHandler.handle(fields);
+            case RAG_QUERY -> ragQueryHandler.handle(fields);
+        }
     }
 }

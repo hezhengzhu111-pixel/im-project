@@ -49,33 +49,42 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
     return ColoredBox(
       color: ImTokens.wechatPageBg,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SettingsNavPanel(
-              selectedIndex: _selectedIndex,
-              onItemSelected: _onNavItemSelected,
-            ),
-            const SizedBox(width: 18),
-            Expanded(
-              child: GlassPanel(
-                padding: const EdgeInsets.all(24),
-                child: IndexedStack(
-                  index: _selectedIndex,
-                  children: [
-                    _buildAccountPage(loc, theme, authState),
-                    _buildAppearancePage(loc, theme, settings),
-                    _buildNotificationPage(loc, theme, settings),
-                    _buildSecurityPage(loc, theme, settings),
-                    _buildAISettingsPage(loc, theme),
-                  ],
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 220,
+            decoration: const BoxDecoration(
+              color: ImTokens.wechatPanelBg,
+              border: Border(
+                right: BorderSide(
+                  color: ImTokens.wechatDivider,
+                  width: 0.5,
                 ),
               ),
             ),
-          ],
-        ),
+            child: SettingsNavPanel(
+              selectedIndex: _selectedIndex,
+              onItemSelected: _onNavItemSelected,
+            ),
+          ),
+          Expanded(
+            child: Container(
+              color: ImTokens.wechatPageBg,
+              padding: const EdgeInsets.all(20),
+              child: IndexedStack(
+                index: _selectedIndex,
+                children: [
+                  _buildAccountPage(loc, theme, authState),
+                  _buildAppearancePage(loc, theme, settings),
+                  _buildNotificationPage(loc, theme, settings),
+                  _buildSecurityPage(loc, theme, settings),
+                  _buildAISettingsPage(loc, theme),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

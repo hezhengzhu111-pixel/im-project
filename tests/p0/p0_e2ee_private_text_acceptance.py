@@ -14,7 +14,7 @@ Usage:
     # Full P0 verification (DB scan REQUIRED):
     python tests/p0/p0_e2ee_private_text_acceptance.py \
         --base-url http://localhost:8082 \
-        --db-url mysql://root:root123@127.0.0.1:3306/service_message_service_db
+        --db-url mysql://root:<password>@127.0.0.1:3306/service_message_service_db
 
     # Local debug only (DB scan skipped — NOT valid for P0):
     python tests/p0/p0_e2ee_private_text_acceptance.py \

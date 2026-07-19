@@ -23,7 +23,7 @@ sys.path.insert(0, str(TESTS_DIR / "common"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from gate_common import ROOT, StepResult, run_step, skip_step, write_gate_reports
-from workspace import ensure_work_workspace, setup_isolated_env
+from workspace import ensure_work_workspace, setup_isolated_env, sync_source_to_work
 
 # Generate .freezed.dart / .g.dart in build/work without polluting source.
 from deploy_system.flutter_codegen import generate_flutter_core_code
@@ -32,6 +32,12 @@ from deploy_system.flutter_codegen import generate_flutter_core_code
 def _ensure_flutter_core_generated(env: dict[str, str]) -> None:
     """Run build_runner for im_core in the isolated work copy."""
     generate_flutter_core_code(FLUTTER_WORK_DIR / "packages" / "core", env=env)
+
+
+def _get_runtime_context():
+    """Get runtime context from deployment system."""
+    from deploy_system.context import get_context
+    return get_context()
 
 
 PYTHON = sys.executable
@@ -56,6 +62,7 @@ doMAIN_RUNNERS = {
 # Use build/work isolated workspaces instead of source directories
 RUST_WORK_DIR = ROOT / "build" / "work" / "rust"
 FLUTTER_WORK_DIR = ROOT / "build" / "work" / "flutter"
+SPRING_AI_WORK_DIR = ROOT / "build" / "work" / "spring-ai"
 FLUTTER_TARGETS = [
     ("core", "packages/core"),
     ("core_flutter", "packages/core_flutter"),
@@ -193,16 +200,39 @@ def rust_bridge_steps(*, continue_on_error: bool = False) -> list[StepResult]:
     return results
 
 
+def spring_ai_steps() -> list[StepResult]:
+    """Run Spring AI tests in the isolated build/work workspace."""
+    sync_source_to_work(ROOT / "spring-ai", SPRING_AI_WORK_DIR)
+    env = setup_isolated_env()
+    env["MAVEN_OPTS"] = (
+        f"-Dmaven.repo.local={ROOT / 'build' / 'cache' / 'maven-repo'}"
+    )
+    return [
+        run_step(
+            "Spring AI tests",
+            ["mvn", "test"],
+            cwd=SPRING_AI_WORK_DIR,
+            timeout=1200,
+            env=env,
+        )
+    ]
+
+
 def domain_steps(command: str, args: argparse.Namespace) -> list[StepResult]:
     """Run a domain-specific test runner."""
     runner = doMAIN_RUNNERS.get(command)
     if runner is None or not runner.exists():
         return [skip_step(f"Domain {command}", f"runner not found: {runner}", critical=True)]
-    cmd = [PYTHON, str(runner), "--base-url", args.api_base]
-    if args.ws_base:
-        cmd.extend(["--ws-base", args.ws_base])
-    if args.db_url:
-        cmd.extend(["--db-url", args.db_url])
+    # Auto-derive URLs from runtime context
+    ctx = _get_runtime_context()
+    api_base = args.api_base or ctx.api_base
+    ws_base = args.ws_base or ctx.ws_base
+    db_url = args.db_url or ctx.db_url
+    cmd = [PYTHON, str(runner), "--base-url", api_base]
+    if ws_base:
+        cmd.extend(["--ws-base", ws_base])
+    if db_url:
+        cmd.extend(["--db-url", db_url])
     if args.continue_on_error:
         cmd.append("--continue-on-error")
     return [run_step(f"Domain {command}", cmd, cwd=ROOT, timeout=1800)]
@@ -241,6 +271,77 @@ def flutter_steps(*, coverage: bool = False, continue_on_error: bool = False) ->
 
 
 def dispatch(args: argparse.Namespace) -> list[StepResult]:
+    # Auto-derive URLs from runtime context if not provided
+    ctx = _get_runtime_context()
+    api_base = args.api_base or ctx.api_base
+    ws_base = args.ws_base or ctx.ws_base
+    db_url = args.db_url or ctx.db_url
+    redis_url = args.redis_url or ctx.redis_url
+
+    # New scene-driven commands
+    if args.command == "fast":
+        # Rust fmt/check/test + Flutter analyze/test + manifest
+        results = rust_steps(continue_on_error=args.continue_on_error)
+        if results[-1].status == "FAIL" and not args.continue_on_error:
+            return results
+        results.extend(flutter_steps(coverage=False, continue_on_error=args.continue_on_error))
+        if results[-1].status == "FAIL" and not args.continue_on_error:
+            return results
+        results.extend([
+            run_step("Manifest gate", [PYTHON, str(TESTS_DIR / "gates" / "check_test_manifest.py")], cwd=ROOT, timeout=300),
+        ])
+        return results
+
+    if args.command == "full":
+        # fast + integration + coverage
+        results = [
+            run_step(
+                "Gray gate main-full",
+                [PYTHON, str(TESTS_DIR / "gates" / "gray_gate.py"), "--mode", "main-full"],
+                cwd=ROOT,
+                timeout=7200,
+            )
+        ]
+        return results
+
+    if args.command == "sit":
+        return [
+            run_step(
+                "P1 SIT gate",
+                [PYTHON, str(TESTS_DIR / "sit" / "p1_sit_gate.py")],
+                cwd=ROOT,
+                timeout=7200,
+            )
+        ]
+
+    if args.command == "release":
+        # Full + SIT + GO/NO-GO report
+        results = [
+            run_step(
+                "Gray gate main-full",
+                [PYTHON, str(TESTS_DIR / "gates" / "gray_gate.py"), "--mode", "main-full"],
+                cwd=ROOT,
+                timeout=7200,
+            )
+        ]
+        if results[-1].status != "FAIL" or args.continue_on_error:
+            results.append(
+                run_step(
+                    "Gray gate release",
+                    [
+                        PYTHON,
+                        str(TESTS_DIR / "gates" / "gray_gate.py"),
+                        "--mode", "gray-release",
+                        "--base-url", api_base,
+                        "--db-url", db_url,
+                    ],
+                    cwd=ROOT,
+                    timeout=7200,
+                )
+            )
+        return results
+
+    # Legacy commands
     if args.command in {"pr-fast", "main-full"}:
         return [
             run_step(
@@ -258,8 +359,8 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
                     PYTHON,
                     str(TESTS_DIR / "gates" / "gray_gate.py"),
                     "--mode", "gray-release",
-                    "--base-url", args.api_base,
-                    "--db-url", args.db_url,
+                    "--base-url", api_base,
+                    "--db-url", db_url,
                 ],
                 cwd=ROOT,
                 timeout=7200,
@@ -271,10 +372,10 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
             str(TESTS_DIR / "gates" / "gray_gate.py"),
             "--mode", "gray-signoff",
             "--env", args.env,
-            "--base-url", args.api_base,
-            "--ws-base", args.ws_base,
-            "--db-url", args.db_url,
-            "--redis-url", args.redis_url,
+            "--base-url", api_base,
+            "--ws-base", ws_base,
+            "--db-url", db_url,
+            "--redis-url", redis_url,
             "--operator", args.operator,
         ]
         if args.continue_on_error:
@@ -309,19 +410,12 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
                 timeout=300,
             )
         ]
-    if args.command == "sit":
-        return [
-            run_step(
-                "P1 SIT gate",
-                [PYTHON, str(TESTS_DIR / "sit" / "p1_sit_gate.py")],
-                cwd=ROOT,
-                timeout=7200,
-            )
-        ]
     if args.command == "e2ee-rust":
         return e2ee_rust_steps(continue_on_error=args.continue_on_error)
     if args.command == "rust-bridge":
         return rust_bridge_steps(continue_on_error=args.continue_on_error)
+    if args.command == "spring-ai":
+        return spring_ai_steps()
     if args.command in doMAIN_RUNNERS:
         return domain_steps(args.command, args)
     if args.command == "domains":
@@ -339,14 +433,22 @@ def all_domain_steps(args: argparse.Namespace) -> list[StepResult]:
     return results
 
 
+def _get_runtime_context():
+    """Get runtime context from deployment system."""
+    sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+    from deploy_system.context import get_context
+    return get_context()
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
         choices=[
-            "pr-fast", "main-full", "gray-release", "gray-signoff",
-            "rust", "flutter", "coverage", "manifest", "sit",
-            "e2ee-rust", "rust-bridge",
+            "fast", "full", "sit", "release",  # New scene-driven commands
+            "pr-fast", "main-full", "gray-release", "gray-signoff",  # Legacy
+            "rust", "flutter", "coverage", "manifest",
+            "e2ee-rust", "rust-bridge", "spring-ai",
             "auth", "user", "message", "message-private", "message-group",
             "social", "moments", "file", "push", "e2ee", "websocket",
             "domains",
@@ -360,11 +462,12 @@ def parse_args() -> argparse.Namespace:
     )
     # Gray signoff specific args
     parser.add_argument("--env", default="local-gray", help="Gray environment name")
-    parser.add_argument("--api-base", "--base-url", default=os.environ.get("IM_API_BASE", "http://localhost:8082"), help="API base URL")
-    parser.add_argument("--ws-base", default=os.environ.get("IM_WS_BASE", ""), help="WebSocket base URL")
-    parser.add_argument("--db-url", default=os.environ.get("IM_DB_URL", ""), help="Database URL")
-    parser.add_argument("--redis-url", default=os.environ.get("REDIS_URL", ""), help="Redis URL")
+    parser.add_argument("--api-base", "--base-url", default=None, help="API base URL (auto-derived if not set)")
+    parser.add_argument("--ws-base", default=None, help="WebSocket base URL (auto-derived if not set)")
+    parser.add_argument("--db-url", default=None, help="Database URL (auto-derived if not set)")
+    parser.add_argument("--redis-url", default=None, help="Redis URL (auto-derived if not set)")
     parser.add_argument("--operator", default=os.environ.get("USER", "unknown"), help="Operator name")
+    parser.add_argument("--profile", default="local", help="Deployment profile")
     return parser.parse_args()
 
 
@@ -390,13 +493,17 @@ def _guard_source(command: str, *, post: bool = False) -> None:
 
 def main() -> int:
     args = parse_args()
+    # Map new commands to legacy for report naming
+    report_name = args.command
+    if args.command in {"fast", "full", "sit", "release"}:
+        report_name = f"scene-{args.command}"
     _guard_source(args.command, post=False)
     results = dispatch(args)
     exit_code = write_gate_reports(
-        f"test-{args.command}",
-        args.command,
+        f"test-{report_name}",
+        report_name,
         results,
-        report_base=TEST_REPORT_DIR / f"test-{args.command}",
+        report_base=TEST_REPORT_DIR / f"test-{report_name}",
     )
     if args.json:
         print(json.dumps([asdict(result) for result in results], ensure_ascii=False, indent=2))

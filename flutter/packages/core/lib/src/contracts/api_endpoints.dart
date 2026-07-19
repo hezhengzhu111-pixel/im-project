@@ -1,6 +1,7 @@
 class AuthEndpoints {
   static const parse = '/api/auth/parse';
   static const refresh = '/api/auth/refresh';
+  static const logout = '/api/auth/logout';
   static const wsTicket = '/api/auth/ws-ticket';
 }
 
@@ -9,7 +10,7 @@ class UserEndpoints {
   static const register = '/api/user/register';
   static const profile = '/api/user/profile';
   static const search = '/api/user/search';
-  static const logout = '/api/user/logout';
+  static const logout = AuthEndpoints.logout;
   static const heartbeat = '/api/user/heartbeat';
   static const onlineStatus = '/api/user/online-status';
   static const password = '/api/user/password';

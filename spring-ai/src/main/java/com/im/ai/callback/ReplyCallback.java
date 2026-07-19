@@ -1,6 +1,8 @@
 package com.im.ai.callback;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -9,6 +11,8 @@ import java.util.Map;
 
 @Component
 public class ReplyCallback {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ReplyCallback.class);
 
     private final String apiServerUrl;
     private final String internalSecret;
@@ -36,7 +40,6 @@ public class ReplyCallback {
                 "model", model != null ? model : ""
             );
             byte[] bodyBytes = objectMapper.writeValueAsBytes(body);
-            System.out.println("[REPLY_CALLBACK] body=" + new String(bodyBytes));
             String path = "/api/ai/internal/reply";
 
             var headers = HmacSigner.signRequest("POST", path, bodyBytes, internalSecret);
@@ -47,19 +50,21 @@ public class ReplyCallback {
                 request.header(entry.getKey(), entry.getValue());
             }
 
-            String response = request.bodyValue(bodyBytes)
+            request.bodyValue(bodyBytes)
                     .retrieve()
-                    .bodyToMono(String.class)
+                    .toBodilessEntity()
                     .block(java.time.Duration.ofSeconds(10));
 
-            System.out.println("[REPLY_CALLBACK] task=" + taskId + " response=" + response);
+            LOG.info("Delivered AI reply callback task={}", taskId);
         } catch (Exception e) {
-            System.err.println("[REPLY_CALLBACK] failed: " + e.getMessage());
+            LOG.warn("AI reply callback failed task={} error={}",
+                    taskId, e.getClass().getSimpleName());
+            throw new IllegalStateException("AI reply callback failed", e);
         }
     }
 
     public void updateDocStatus(long docId, String parseStatus) {
         // Placeholder: could call a Rust endpoint to update parse status
-        System.out.println("[REPLY_CALLBACK] doc=" + docId + " status=" + parseStatus);
+        LOG.info("RAG document status updated document={} status={}", docId, parseStatus);
     }
 }

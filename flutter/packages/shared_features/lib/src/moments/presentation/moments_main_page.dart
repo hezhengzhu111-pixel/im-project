@@ -7,7 +7,6 @@ import 'composer/moments_composer_page.dart';
 import 'feed/moments_feed_page.dart';
 import 'moments_providers.dart';
 import 'widgets/moments_cover.dart';
-import 'widgets/moments_sidebar.dart';
 import 'widgets/moments_topbar.dart';
 
 class MomentsMainPage extends ConsumerStatefulWidget {
@@ -77,63 +76,44 @@ class _MomentsMainPageState extends ConsumerState<MomentsMainPage> {
 
   @override
   Widget build(BuildContext context) {
-    final showSidebar = context.isLarge;
-
     return ColoredBox(
       color: ImTokens.wechatPageBg,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
+      child: Container(
+        color: ImTokens.wechatPanelBg,
+        child: Column(
           children: [
+            MomentsTopbar(
+              scrollProgress: _scrollProgress,
+              onComposeTap: _openComposer,
+            ),
             Expanded(
-              child: GlassPanel(
-                backgroundColor: Theme.of(context).colorScheme.surface,
-                child: Column(
-                  children: [
-                    MomentsTopbar(
-                      scrollProgress: _scrollProgress,
-                      onComposeTap: _openComposer,
-                    ),
-                    Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: _refreshFeed,
-                        child: CustomScrollView(
-                          controller: _scrollController,
-                          slivers: [
-                            SliverToBoxAdapter(
-                              child: Builder(
-                                builder: (context) {
-                                  final user =
-                                      ref.watch(authStateProvider).user;
-                                  return MomentsCover(
-                                    nickname: user?.nickname ??
-                                        user?.username ??
-                                        AppLocalizations.of(context)!
-                                            .momentsUserFallback,
-                                    avatar: user?.avatar,
-                                  );
-                                },
-                              ),
-                            ),
-                            MomentsFeedPage(
-                              postId: widget.postId,
-                              scrollController: _scrollController,
-                            ),
-                          ],
-                        ),
+              child: RefreshIndicator(
+                onRefresh: _refreshFeed,
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Builder(
+                        builder: (context) {
+                          final user = ref.watch(authStateProvider).user;
+                          return MomentsCover(
+                            nickname: user?.nickname ??
+                                user?.username ??
+                                AppLocalizations.of(context)!
+                                    .momentsUserFallback,
+                            avatar: user?.avatar,
+                          );
+                        },
                       ),
+                    ),
+                    MomentsFeedPage(
+                      postId: widget.postId,
+                      scrollController: _scrollController,
                     ),
                   ],
                 ),
               ),
             ),
-            if (showSidebar) ...[
-              const SizedBox(width: 18),
-              SizedBox(
-                width: 304,
-                child: MomentsSidebar(onComposeTap: _openComposer),
-              ),
-            ],
           ],
         ),
       ),

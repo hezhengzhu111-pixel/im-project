@@ -1,6 +1,6 @@
 use super::user_helpers::*;
 use super::user_types::*;
-use crate::auth::identity_from_headers;
+use crate::auth::{access_token_from_headers, identity_from_headers};
 use crate::auth_api::{self};
 use crate::error::AppError;
 use crate::web::AppState;
@@ -11,14 +11,16 @@ use axum::Json;
 use im_common::api::ApiResponse;
 use im_common::{ids, time};
 use redis::AsyncCommands;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(crate) async fn login(
     State(state): State<AppState>,
+    request_headers: HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<ApiResponse<UserAuthResponse>>), AppError> {
     let username = normalize_username(&request.username)?;
+    let rate_keys = enforce_login_rate_limit(&state, &request_headers, &username).await?;
     if request.password.is_empty() {
         return Err(AppError::Unauthorized("用户名或密码错误".to_string()));
     }
@@ -31,6 +33,7 @@ pub(crate) async fn login(
         return Err(AppError::Unauthorized("用户名或密码错误".to_string()));
     }
 
+    clear_login_rate_limit(&state, &rate_keys).await?;
     let token_pair = issue_token(&state, &user, request.remember_me).await?;
     sqlx::query("UPDATE service_user_service_db.users SET last_login_time = NOW() WHERE id = ?")
         .bind(user.id)
@@ -38,7 +41,7 @@ pub(crate) async fn login(
         .await?;
 
     let mut headers = HeaderMap::new();
-    auth_api::append_auth_cookies(&mut headers, &state.config, &token_pair, &HeaderMap::new())?;
+    auth_api::append_auth_cookies(&mut headers, &state.config, &token_pair, &request_headers)?;
 
     Ok((
         StatusCode::OK,
@@ -47,8 +50,12 @@ pub(crate) async fn login(
             success: true,
             message: "登录成功".to_string(),
             user: user.to_dto(),
-            token: token_pair.access_token.clone(),
-            refresh_token: token_pair.refresh_token.clone(),
+            token: (!auth_api::is_browser_request(&request_headers))
+                .then(|| token_pair.access_token.clone())
+                .flatten(),
+            refresh_token: (!auth_api::is_browser_request(&request_headers))
+                .then(|| token_pair.refresh_token.clone())
+                .flatten(),
             expires_in_ms: token_pair.expires_in_ms,
             refresh_expires_in_ms: token_pair.refresh_expires_in_ms,
             permissions: Vec::new(),
@@ -66,6 +73,11 @@ pub(crate) async fn register(
         normalize_optional(request.nickname.as_deref()).unwrap_or_else(|| username.clone());
     let email = normalize_optional(request.email.as_deref());
     let phone = normalize_optional(request.phone.as_deref());
+    if email.is_some() || phone.is_some() {
+        return Err(AppError::BadRequest(
+            "phone and email must be verified and bound after registration".to_string(),
+        ));
+    }
     let existing = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM service_user_service_db.users WHERE username = ?",
     )
@@ -108,14 +120,96 @@ pub(crate) async fn register(
 
 pub(crate) async fn logout(
     State(state): State<AppState>,
-) -> (StatusCode, HeaderMap, Json<ApiResponse<String>>) {
-    let mut headers = HeaderMap::new();
-    auth_api::expire_auth_cookies(&mut headers, &state.config, &HeaderMap::new());
-    (
+    request_headers: HeaderMap,
+) -> Result<(StatusCode, HeaderMap, Json<ApiResponse<String>>), AppError> {
+    if let Some(refresh_token) =
+        auth_api::cookie_value(&request_headers, &state.config.refresh_cookie_name).or_else(|| {
+            request_headers
+                .get("x-refresh-token")
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+        })
+    {
+        auth_api::revoke_refresh_session(&state, &refresh_token).await?;
+    }
+    if let Some(token) = access_token_from_headers(&request_headers, &state.config) {
+        let result = auth_api::revoke_token(
+            &state,
+            auth_api::RevokeTokenRequest {
+                token: Some(token),
+                reason: Some("user logout".to_string()),
+            },
+        )
+        .await?;
+        if !result.success {
+            return Err(AppError::Unauthorized("TOKEN_INVALID".to_string()));
+        }
+    }
+    let mut response_headers = HeaderMap::new();
+    auth_api::expire_auth_cookies(&mut response_headers, &state.config, &request_headers);
+    Ok((
         StatusCode::OK,
-        headers,
+        response_headers,
         Json(ApiResponse::success("ok".to_string())),
-    )
+    ))
+}
+
+async fn enforce_login_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    username: &str,
+) -> Result<Vec<String>, AppError> {
+    let mut keys = vec![format!(
+        "auth:login:rate:account:{}",
+        auth_api::sha256_hex(&username.to_ascii_lowercase())
+    )];
+    if let Some(client_ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+        })
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 64)
+    {
+        keys.push(format!(
+            "auth:login:rate:ip:{}",
+            auth_api::sha256_hex(client_ip)
+        ));
+    }
+    let mut redis = state.redis_manager.clone();
+    for (index, key) in keys.iter().enumerate() {
+        let limit = if index == 0 { 10_i64 } else { 60_i64 };
+        let count: i64 = redis::cmd("EVAL")
+            .arg("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n")
+            .arg(1)
+            .arg(key)
+            .query_async(&mut redis)
+            .await?;
+        if count > limit {
+            return Err(AppError::TooManyRequests(
+                "too many login attempts; retry later".to_string(),
+            ));
+        }
+    }
+    Ok(keys)
+}
+
+async fn clear_login_rate_limit(state: &AppState, keys: &[String]) -> Result<(), AppError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let mut redis = state.redis_manager.clone();
+    redis::cmd("DEL")
+        .arg(keys)
+        .query_async::<i64>(&mut redis)
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn offline() -> Json<ApiResponse<String>> {
@@ -140,6 +234,11 @@ pub(crate) async fn update_profile(
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
+    if payload.email.is_some() || payload.phone.is_some() {
+        return Err(AppError::BadRequest(
+            "use the verified phone/email binding endpoints".to_string(),
+        ));
+    }
 
     // 验证昵称长度
     if let Some(ref nickname) = payload.nickname {
@@ -180,14 +279,6 @@ pub(crate) async fn update_profile(
     if let Some(avatar) = payload.avatar.clone() {
         updates.push("avatar = ?");
         params.push(avatar);
-    }
-    if let Some(email) = payload.email.clone() {
-        updates.push("email = ?");
-        params.push(email);
-    }
-    if let Some(phone) = payload.phone.clone() {
-        updates.push("phone = ?");
-        params.push(phone);
     }
     if let Some(gender) = payload.gender {
         updates.push("gender = ?");
@@ -248,6 +339,7 @@ pub(crate) async fn change_password(
         .bind(identity.user_id)
         .execute(&state.db)
         .await?;
+    auth_api::revoke_user_tokens(&state, identity.user_id).await?;
     Ok(Json(ApiResponse::success(true)))
 }
 
@@ -257,18 +349,12 @@ pub(crate) async fn send_phone_code(
     Json(request): Json<CodeTargetRequest>,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
-    validate_phone(&request.target)?;
+    let target = request.target.trim();
+    validate_phone(target)?;
+    ensure_contact_available(&state, identity.user_id, "phone", target).await?;
     let code = generate_verification_code();
-    let key = verification_code_key(identity.user_id, "phone", request.target.trim());
-    if let Err(error) = state
-        .redis_manager
-        .clone()
-        .set_ex::<_, _, ()>(&key, &code, 300_u64)
-        .await
-    {
-        tracing::warn!(error = %error, user_id = identity.user_id, "failed to store phone verification code");
-    }
-    Ok(Json(ApiResponse::success(code)))
+    deliver_verification_code(&state, identity.user_id, "phone", target, &code).await?;
+    Ok(Json(ApiResponse::success("sent".to_string())))
 }
 
 pub(crate) async fn bind_phone(
@@ -277,18 +363,20 @@ pub(crate) async fn bind_phone(
     Json(request): Json<BindPhoneRequest>,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
-    validate_phone(&request.phone)?;
+    let phone = request.phone.trim();
+    validate_phone(phone)?;
     validate_code(&request.code)?;
+    ensure_contact_available(&state, identity.user_id, "phone", phone).await?;
     verify_and_consume_code(
         &state,
         identity.user_id,
         "phone",
-        request.phone.trim(),
+        phone,
         request.code.trim(),
     )
     .await?;
-    sqlx::query("UPDATE service_user_service_db.users SET phone = ? WHERE id = ? AND status = 1")
-        .bind(request.phone.trim())
+    sqlx::query("UPDATE service_user_service_db.users SET phone = ?, phone_verified_at = NOW() WHERE id = ? AND status = 1")
+        .bind(phone)
         .bind(identity.user_id)
         .execute(&state.db)
         .await?;
@@ -301,18 +389,12 @@ pub(crate) async fn send_email_code(
     Json(request): Json<CodeTargetRequest>,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
-    validate_email(&request.target)?;
+    let target = request.target.trim().to_ascii_lowercase();
+    validate_email(&target)?;
+    ensure_contact_available(&state, identity.user_id, "email", &target).await?;
     let code = generate_verification_code();
-    let key = verification_code_key(identity.user_id, "email", request.target.trim());
-    if let Err(error) = state
-        .redis_manager
-        .clone()
-        .set_ex::<_, _, ()>(&key, &code, 300_u64)
-        .await
-    {
-        tracing::warn!(error = %error, user_id = identity.user_id, "failed to store email verification code");
-    }
-    Ok(Json(ApiResponse::success(code)))
+    deliver_verification_code(&state, identity.user_id, "email", &target, &code).await?;
+    Ok(Json(ApiResponse::success("sent".to_string())))
 }
 
 pub(crate) async fn bind_email(
@@ -321,22 +403,140 @@ pub(crate) async fn bind_email(
     Json(request): Json<BindEmailRequest>,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
-    validate_email(&request.email)?;
+    let email = request.email.trim().to_ascii_lowercase();
+    validate_email(&email)?;
     validate_code(&request.code)?;
+    ensure_contact_available(&state, identity.user_id, "email", &email).await?;
     verify_and_consume_code(
         &state,
         identity.user_id,
         "email",
-        request.email.trim(),
+        &email,
         request.code.trim(),
     )
     .await?;
-    sqlx::query("UPDATE service_user_service_db.users SET email = ? WHERE id = ? AND status = 1")
-        .bind(request.email.trim())
+    sqlx::query("UPDATE service_user_service_db.users SET email = ?, email_verified_at = NOW() WHERE id = ? AND status = 1")
+        .bind(email)
         .bind(identity.user_id)
         .execute(&state.db)
         .await?;
     Ok(Json(ApiResponse::success(true)))
+}
+
+async fn ensure_contact_available(
+    state: &AppState,
+    user_id: i64,
+    kind: &str,
+    target: &str,
+) -> Result<(), AppError> {
+    let exists: bool = match kind {
+        "phone" => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM service_user_service_db.users WHERE phone = ? AND id <> ?)",
+        )
+        .bind(target)
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await?,
+        "email" => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM service_user_service_db.users WHERE LOWER(email) = LOWER(?) AND id <> ?)",
+        )
+        .bind(target)
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await?,
+        _ => return Err(AppError::BadRequest("invalid contact type".to_string())),
+    };
+    if exists {
+        return Err(AppError::Conflict(
+            "contact is already bound to another account".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn deliver_verification_code(
+    state: &AppState,
+    user_id: i64,
+    kind: &str,
+    target: &str,
+    code: &str,
+) -> Result<(), AppError> {
+    let key = verification_code_key(user_id, kind, target);
+    let cooldown_key = format!("{key}:cooldown");
+    let stored_hash = auth_api::sha256_hex(&format!("{user_id}:{kind}:{target}:{code}"));
+    let mut redis = state.redis_manager.clone();
+    let stored: i32 = redis::cmd("EVAL")
+        .arg("if redis.call('EXISTS',KEYS[2])==1 then return 0 end; redis.call('SET',KEYS[1],ARGV[1],'EX',300); redis.call('SET',KEYS[2],'1','EX',60); return 1")
+        .arg(2)
+        .arg(&key)
+        .arg(&cooldown_key)
+        .arg(stored_hash)
+        .query_async(&mut redis)
+        .await?;
+    if stored == 0 {
+        return Err(AppError::TooManyRequests(
+            "verification code was requested too recently".to_string(),
+        ));
+    }
+
+    let webhook_url = match kind {
+        "phone" => state.config.verification_sms_webhook_url.trim(),
+        "email" => state.config.verification_email_webhook_url.trim(),
+        _ => "",
+    };
+    if webhook_url.is_empty() {
+        let is_test = std::env::var("APP_ENV")
+            .or_else(|_| std::env::var("IM_ENV"))
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("test"));
+        if is_test {
+            return Ok(());
+        }
+        cleanup_verification_code(&mut redis, &key, &cooldown_key).await;
+        return Err(AppError::Upstream(
+            "verification delivery provider is not configured".to_string(),
+        ));
+    }
+    let response = state
+        .http
+        .post(webhook_url)
+        .bearer_auth(&state.config.verification_provider_token)
+        .json(&json!({
+            "channel": kind,
+            "target": target,
+            "code": code,
+            "ttlSeconds": 300
+        }))
+        .send()
+        .await;
+    match response {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => {
+            cleanup_verification_code(&mut redis, &key, &cooldown_key).await;
+            Err(AppError::Upstream(format!(
+                "verification provider returned status {}",
+                response.status()
+            )))
+        }
+        Err(error) => {
+            cleanup_verification_code(&mut redis, &key, &cooldown_key).await;
+            Err(AppError::Reqwest(error))
+        }
+    }
+}
+
+async fn cleanup_verification_code(
+    redis: &mut redis::aio::ConnectionManager,
+    key: &str,
+    cooldown_key: &str,
+) {
+    let result: redis::RedisResult<i64> = redis::cmd("DEL")
+        .arg(key)
+        .arg(cooldown_key)
+        .query_async(redis)
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, "failed to clean undelivered verification code");
+    }
 }
 
 pub(crate) async fn delete_account(
@@ -392,6 +592,8 @@ pub(crate) async fn delete_account(
 
     tx.commit().await?;
 
+    auth_api::revoke_user_tokens(&state, user_id).await?;
+
     // 5. 清理 Redis 缓存
     {
         let mut redis = state.redis_manager.clone();
@@ -412,33 +614,46 @@ pub(crate) async fn delete_account(
 
 pub(crate) async fn search(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<ApiResponse<Vec<UserDto>>>, AppError> {
+    let identity = identity_from_headers(&headers, &state.config)?;
     let keyword = normalize_optional(Some(query.keyword.as_str())).unwrap_or_default();
-    if keyword.is_empty() {
-        return Ok(Json(ApiResponse::success(Vec::new())));
+    if keyword.chars().count() < 2 || keyword.len() > 128 {
+        return Err(AppError::BadRequest(
+            "search keyword must contain 2-128 characters".to_string(),
+        ));
     }
-    let like = format!("%{}%", keyword);
     let rows = if query.r#type.eq_ignore_ascii_case("phone") {
-        sqlx::query(&user_select_sql("phone LIKE ?"))
-            .bind(like)
+        sqlx::query(&user_select_sql("phone = ? AND id <> ?"))
+            .bind(&keyword)
+            .bind(identity.user_id)
             .fetch_all(&state.db)
             .await?
     } else if query.r#type.eq_ignore_ascii_case("email") {
-        sqlx::query(&user_select_sql("email LIKE ?"))
-            .bind(like)
+        sqlx::query(&user_select_sql("LOWER(email) = LOWER(?) AND id <> ?"))
+            .bind(&keyword)
+            .bind(identity.user_id)
             .fetch_all(&state.db)
             .await?
     } else {
-        sqlx::query(&user_select_sql("(username LIKE ? OR nickname LIKE ?)"))
-            .bind(&like)
-            .bind(&like)
-            .fetch_all(&state.db)
-            .await?
+        sqlx::query(&user_select_sql(
+            "(LOCATE(?, username) > 0 OR LOCATE(?, nickname) > 0) AND id <> ?",
+        ))
+        .bind(&keyword)
+        .bind(&keyword)
+        .bind(identity.user_id)
+        .fetch_all(&state.db)
+        .await?
     };
     Ok(Json(ApiResponse::success(
         rows.into_iter()
-            .map(|row| user_from_row(&row).to_dto())
+            .map(|row| {
+                let mut dto = user_from_row(&row).to_dto();
+                dto.email = None;
+                dto.phone = None;
+                dto
+            })
             .collect(),
     )))
 }

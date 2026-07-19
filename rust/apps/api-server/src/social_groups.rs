@@ -463,7 +463,7 @@ pub(crate) async fn internal_group_member_ids(
     OriginalUri(uri): OriginalUri,
     Path(group_id): Path<i64>,
 ) -> Result<Json<ApiResponse<Vec<i64>>>, AppError> {
-    auth_api::validate_internal_signature(&headers, "GET", uri.path(), &[], &state.config)?;
+    auth_api::validate_internal_request(&state, &headers, "GET", uri.path(), &[]).await?;
     let group_id = resolve_group_id_or_not_found(&state.db, group_id).await?;
     let rows: Vec<i64> = sqlx::query_scalar(
         "SELECT user_id FROM service_group_service_db.im_group_member WHERE group_id = ? AND status = 1",

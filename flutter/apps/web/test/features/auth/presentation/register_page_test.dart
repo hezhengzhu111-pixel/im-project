@@ -40,11 +40,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1000));
 
     final fields = find.byType(TextFormField);
-    expect(fields, findsNWidgets(4));
+    expect(fields, findsNWidgets(3));
     await tester.enterText(fields.at(0), 'newuser');
-    await tester.enterText(fields.at(1), 'new@example.com');
+    await tester.enterText(fields.at(1), 'password123');
     await tester.enterText(fields.at(2), 'password123');
-    await tester.enterText(fields.at(3), 'password123');
     await tester.tap(find.byType(Checkbox));
     await tester.pump();
 
@@ -53,7 +52,8 @@ void main() {
 
     expect(repo.registerCallCount, 1);
     expect(repo.lastRegisterRequest?.username, 'newuser');
-    expect(repo.lastRegisterRequest?.email, 'new@example.com');
+    expect(repo.lastRegisterRequest?.email, isNull);
+    expect(repo.lastRegisterRequest?.phone, isNull);
     expect(find.text('Success'), findsOneWidget);
   });
 }

@@ -53,7 +53,7 @@ mixin _StorageFallbackMixin {
       _secureStorageAvailable = true;
       return result;
     } catch (e) {
-      if (_isInsecureContextError(e)) {
+      if (_isInsecureContextError(e) && kDebugMode) {
         _secureStorageAvailable = false;
         _warnFallback();
         return fallbackOp();

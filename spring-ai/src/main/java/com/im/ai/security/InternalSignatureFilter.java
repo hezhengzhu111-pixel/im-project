@@ -42,6 +42,9 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
     @Value("${IM_INTERNAL_MAX_SKEW_MS:300000}")
     private long maxSkewMs;
 
+    @Value("${IM_INTERNAL_MAX_BODY_BYTES:1048576}")
+    private int maxBodyBytes;
+
     @Autowired
     private NonceCache nonceCache;
 
@@ -65,15 +68,20 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Cache request body so controller can still read it
-        CachedBodyRequestWrapper wrapped = new CachedBodyRequestWrapper(request);
-
         String ts = request.getHeader(TS_HEADER);
         String nonce = request.getHeader(NONCE_HEADER);
         String signature = request.getHeader(SIGN_HEADER);
 
-        if (ts == null || nonce == null || signature == null) {
+        if (ts == null || nonce == null || signature == null
+                || nonce.length() < 16 || nonce.length() > 128
+                || signature.length() < 32 || signature.length() > 128) {
             reject(response);
+            return;
+        }
+
+        long contentLength = request.getContentLengthLong();
+        if (contentLength > maxBodyBytes) {
+            response.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
             return;
         }
 
@@ -90,11 +98,13 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (!nonceCache.tryClaim(nonce, maxSkewMs)) {
-            reject(response);
+        CachedBodyRequestWrapper wrapped;
+        try {
+            wrapped = new CachedBodyRequestWrapper(request, maxBodyBytes);
+        } catch (BodyTooLargeException error) {
+            response.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
             return;
         }
-
         byte[] body = wrapped.getCachedBody();
         String bodyHash = sha256Base64Url(body);
         String method = request.getMethod().toUpperCase().trim();
@@ -107,6 +117,11 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
                 + "&nonce=" + nonce;
 
         if (!verifyHmac(internalSecret, canonical, signature)) {
+            reject(response);
+            return;
+        }
+
+        if (!nonceCache.tryClaim(nonce, maxSkewMs)) {
             reject(response);
             return;
         }
@@ -175,9 +190,12 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
 
         private final byte[] cachedBody;
 
-        CachedBodyRequestWrapper(HttpServletRequest request) throws IOException {
+        CachedBodyRequestWrapper(HttpServletRequest request, int maxBodyBytes) throws IOException {
             super(request);
-            this.cachedBody = request.getInputStream().readAllBytes();
+            this.cachedBody = request.getInputStream().readNBytes(maxBodyBytes + 1);
+            if (cachedBody.length > maxBodyBytes) {
+                throw new BodyTooLargeException();
+            }
         }
 
         byte[] getCachedBody() {
@@ -195,6 +213,9 @@ public class InternalSignatureFilter extends OncePerRequestFilter {
                     new InputStreamReader(new ByteArrayInputStream(cachedBody),
                             StandardCharsets.UTF_8));
         }
+    }
+
+    static class BodyTooLargeException extends IOException {
     }
 
     static class CachedBodyInputStream extends ServletInputStream {

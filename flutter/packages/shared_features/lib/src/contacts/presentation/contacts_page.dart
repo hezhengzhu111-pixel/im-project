@@ -63,38 +63,36 @@ class _ContactsPageState extends ConsumerState<ContactsPage>
 
     return ColoredBox(
       color: ImTokens.wechatPageBg,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 304,
-              child: GlassPanel(child: _buildListPanel(contactsState, loc)),
-            ),
-            const SizedBox(width: 18),
-            Expanded(
-              child: GlassPanel(
-                padding: const EdgeInsets.all(24),
-                child: _ContactDetailPanel(
-                  friend: selectedFriend,
-                  onEditRemark: selectedFriend == null
-                      ? null
-                      : () => _showRemarkDialog(selectedFriend),
-                  onMessage: selectedFriend == null
-                      ? null
-                      : () => _openChatWithFriend(selectedFriend),
+      child: Row(
+        children: [
+          Container(
+            width: ImTokens.layoutSessionListWidth,
+            decoration: const BoxDecoration(
+              color: ImTokens.wechatPanelBg,
+              border: Border(
+                right: BorderSide(
+                  color: ImTokens.wechatDivider,
+                  width: 0.5,
                 ),
               ),
             ),
-            if (context.isLarge) ...[
-              const SizedBox(width: 18),
-              SizedBox(
-                width: 304,
-                child: _ContactsRightPanel(state: contactsState),
+            child: _buildListPanel(contactsState, loc),
+          ),
+          Expanded(
+            child: Container(
+              color: ImTokens.wechatPageBg,
+              child: _ContactDetailPanel(
+                friend: selectedFriend,
+                onEditRemark: selectedFriend == null
+                    ? null
+                    : () => _showRemarkDialog(selectedFriend),
+                onMessage: selectedFriend == null
+                    ? null
+                    : () => _openChatWithFriend(selectedFriend),
               ),
-            ],
-          ],
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -498,84 +496,75 @@ class _FriendTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final loc = AppLocalizations.of(context)!;
     final displayName = (friend.remark?.trim().isNotEmpty ?? false)
         ? friend.remark!.trim()
         : (friend.nickname ?? friend.username);
-    final subtitleParts = <String>[
-      if (displayName != friend.username) '@${friend.username}',
-      if (friend.signature != null && friend.signature!.isNotEmpty)
-        friend.signature!
-      else if (friend.isOnline == true)
-        loc.contactsOnline
-      else if (friend.isOnline == false)
-        loc.contactsOffline,
-    ];
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: HoverLiftCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    return Material(
+      color: isSelected ? ImTokens.wechatSelectedBg : Colors.transparent,
+      child: InkWell(
         onTap: onTap,
-        child: Row(
-          children: [
-            _FriendAvatar(friend: friend),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: isSelected ? imGlassBrand : null,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitleParts.join(' / '),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: ImTokens.textSm,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+        hoverColor: ImTokens.wechatHoverBg,
+        child: Container(
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: const BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: ImTokens.wechatDivider,
+                width: 0.5,
               ),
             ),
-            PopupMenuButton<_FriendAction>(
-              icon: const Icon(Icons.more_horiz, size: 18),
-              onSelected: (action) {
-                switch (action) {
-                  case _FriendAction.editRemark:
-                    onEditRemark();
-                  case _FriendAction.delete:
-                    onDelete();
-                }
-              },
-              itemBuilder: (context) => [
-                PopupMenuItem(
-                  value: _FriendAction.editRemark,
-                  child: Text(loc.contactsEditRemark),
+          ),
+          child: Row(
+            children: [
+              _FriendAvatar(friend: friend, radius: 18),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: ImTokens.wechatTextPrimary,
+                  ),
                 ),
-                PopupMenuItem(
-                  value: _FriendAction.delete,
-                  child: Text(loc.contactsDeleteFriend),
-                ),
-              ],
-            ),
-          ],
+              ),
+              PopupMenuButton<_FriendMenuAction>(
+                icon: const Icon(Icons.more_horiz),
+                tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+                onSelected: (action) {
+                  switch (action) {
+                    case _FriendMenuAction.editRemark:
+                      onEditRemark();
+                    case _FriendMenuAction.delete:
+                      onDelete();
+                  }
+                },
+                itemBuilder: (context) {
+                  final loc = AppLocalizations.of(context)!;
+                  return [
+                    PopupMenuItem(
+                      value: _FriendMenuAction.editRemark,
+                      child: Text(loc.contactsEditRemark),
+                    ),
+                    PopupMenuItem(
+                      value: _FriendMenuAction.delete,
+                      child: Text(loc.contactsDeleteFriend),
+                    ),
+                  ];
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-enum _FriendAction { editRemark, delete }
+enum _FriendMenuAction { editRemark, delete }
 
 class _FriendAvatar extends StatelessWidget {
   const _FriendAvatar({required this.friend, this.radius = 22});
@@ -677,14 +666,17 @@ class _ContactDetailPanel extends StatelessWidget {
           children: [
             Icon(
               Icons.person_outline,
-              size: 58,
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurfaceVariant
-                  .withValues(alpha: 0.48),
+              size: 64,
+              color: ImTokens.wechatTextSecondary.withValues(alpha: 0.4),
             ),
-            const SizedBox(height: 12),
-            Text(loc.contactsNoFriends),
+            const SizedBox(height: 16),
+            Text(
+              loc.contactsNoFriends,
+              style: const TextStyle(
+                color: ImTokens.wechatTextSecondary,
+                fontSize: 14,
+              ),
+            ),
           ],
         ),
       );
@@ -695,336 +687,123 @@ class _ContactDetailPanel extends StatelessWidget {
         : (current.nickname ?? current.username);
     final account = '@${current.username}';
 
-    return ListView(
-      children: [
-        Row(
+    return Center(
+      child: Container(
+        width: 360,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            _FriendAvatar(friend: current, radius: 38),
-            const SizedBox(width: 18),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    displayName,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+            _FriendAvatar(friend: current, radius: 32),
+            const SizedBox(height: 16),
+            Text(
+              displayName,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: ImTokens.wechatTextPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              account,
+              style: const TextStyle(
+                fontSize: 14,
+                color: ImTokens.wechatTextSecondary,
+              ),
+            ),
+            const SizedBox(height: 24),
+            _DetailRow(
+              label: loc.contactsRemarkLabel,
+              value: current.remark ?? loc.contactsNoValue,
+              onTap: onEditRemark,
+            ),
+            const SizedBox(height: 24),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final messageButton = PrimarySolidButton(
+                  label: loc.contactsSendMessage,
+                  icon: Icons.chat_bubble_outline,
+                  onPressed: onMessage,
+                );
+                final videoButton = OutlinedButton.icon(
+                  onPressed: null,
+                  icon: const Icon(Icons.videocam_outlined, size: 18),
+                  label: Text(loc.contactsVideoCall),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    account,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
+                );
+                if (constraints.maxWidth < 360) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      messageButton,
+                      const SizedBox(height: 12),
+                      videoButton,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: messageButton),
+                    const SizedBox(width: 12),
+                    Expanded(child: videoButton),
+                  ],
+                );
+              },
             ),
-            if (current.isOnline != null)
-              _StatusPill(
-                text: current.isOnline == true
-                    ? loc.contactsOnline
-                    : loc.contactsOffline,
-                active: current.isOnline == true,
-              ),
           ],
         ),
-        const SizedBox(height: 24),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            PrimarySolidButton(
-              label: loc.contactsSendMessage,
-              icon: Icons.chat_bubble_outline,
-              onPressed: onMessage,
-            ),
-            _DisabledAction(
-                label: loc.contactsVoiceCall, icon: Icons.call_outlined),
-            _DisabledAction(
-                label: loc.contactsVideoCall, icon: Icons.videocam_outlined),
-          ],
-        ),
-        const SizedBox(height: 28),
-        _DetailGrid(
-          items: [
-            _DetailItem(
-                loc.contactsRemarkLabel, current.remark ?? loc.contactsNoValue,
-                onTap: onEditRemark),
-            _DetailItem(loc.contactsPermission, loc.contactsNoValue),
-            _DetailItem(loc.contactsSource, loc.contactsNoValue),
-            _DetailItem(loc.contactsAddedTime,
-                current.createdAt ?? current.createTime ?? loc.contactsNoValue),
-            _DetailItem(
-                loc.contactsOnlineStatus,
-                current.lastSeen ??
-                    current.lastActiveTime ??
-                    loc.contactsNoValue),
-            _DetailItem(loc.contactsSignature,
-                current.signature ?? loc.contactsNoValue),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Text(
-          loc.contactsMoments,
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-        ),
-        const SizedBox(height: 12),
-        Container(
-          height: 118,
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Theme.of(context).dividerColor),
-          ),
-          child: Center(
-            child: Text(
-              loc.contactsNoValue,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
 
-class _DetailGrid extends StatelessWidget {
-  const _DetailGrid({required this.items});
-
-  final List<_DetailItem> items;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth > 620 ? 2 : 1;
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: items.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisExtent: 78,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-          ),
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return HoverLiftCard(
-              onTap: item.onTap,
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    item.label,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    item.value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-}
-
-class _DetailItem {
-  const _DetailItem(this.label, this.value, {this.onTap});
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({
+    required this.label,
+    required this.value,
+    this.onTap,
+  });
 
   final String label;
   final String value;
   final VoidCallback? onTap;
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.text, required this.active});
-
-  final String text;
-  final bool active;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: (active ? const Color(0xFF23D5AB) : Colors.blueGrey)
-            .withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: active ? const Color(0xFF0B8F72) : Colors.blueGrey.shade600,
-          fontWeight: FontWeight.w800,
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
-}
-
-class _DisabledAction extends StatelessWidget {
-  const _DisabledAction({required this.label, required this.icon});
-
-  final String label;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return OutlinedButton.icon(
-      onPressed: null,
-      icon: Icon(icon, size: 18),
-      label: Text(label),
-      style: OutlinedButton.styleFrom(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ImTokens.radiusSm),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-      ),
-    );
-  }
-}
-
-class _ContactsRightPanel extends StatelessWidget {
-  const _ContactsRightPanel({required this.state});
-
-  final ContactsState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final loc = AppLocalizations.of(context)!;
-    final onlineCount =
-        state.friends.where((friend) => friend.isOnline == true).length;
-    return Column(
-      children: [
-        GlassPanel(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                loc.contactsDailyOverview,
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  _OverviewStat(
-                      label: loc.navContacts, value: '${state.friends.length}'),
-                  const SizedBox(width: 12),
-                  _OverviewStat(
-                      label: loc.contactsOnline, value: '$onlineCount'),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        Expanded(
-          child: GlassPanel(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  loc.contactsRecentInteractions,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: state.friends.isEmpty
-                      ? Center(child: Text(loc.contactsNoFriends))
-                      : ListView(
-                          children: state.friends.take(6).map((friend) {
-                            return ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading:
-                                  _FriendAvatar(friend: friend, radius: 16),
-                              title: Text(
-                                friend.remark ??
-                                    friend.nickname ??
-                                    friend.username,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                friend.lastActiveTime ??
-                                    friend.lastSeen ??
-                                    loc.contactsNoValue,
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _OverviewStat extends StatelessWidget {
-  const _OverviewStat({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: Theme.of(context).dividerColor),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              value,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: imGlassBrand,
-                  ),
-            ),
-            Text(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 80,
+            child: Text(
               label,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontSize: 12,
+              style: const TextStyle(
+                fontSize: 14,
+                color: ImTokens.wechatTextSecondary,
               ),
             ),
-          ],
-        ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 14,
+                color: ImTokens.wechatTextPrimary,
+              ),
+            ),
+          ),
+          if (onTap != null)
+            IconButton(
+              icon: const Icon(Icons.edit, size: 16),
+              onPressed: onTap,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+            ),
+        ],
       ),
     );
   }

@@ -119,7 +119,9 @@ mod user_helpers_tests {
     #[test]
     fn verification_code_key_format() {
         let key = verification_code_key(42, "phone", "+8613800000000");
-        assert_eq!(key, "im:code:42:phone:+8613800000000");
+        assert!(key.starts_with("im:code:42:phone:"));
+        assert_eq!(key.len(), "im:code:42:phone:".len() + 64);
+        assert!(!key.contains("+8613800000000"));
     }
 
     #[test]

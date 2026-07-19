@@ -70,7 +70,8 @@ class WebHttpClient implements HttpClientPort {
     required String baseUrl,
     this.onAuthFailure,
     HttpClientAdapter? adapter,
-  }) : _dio = Dio(BaseOptions(
+  }) : _baseUrl = baseUrl,
+        _dio = Dio(BaseOptions(
           baseUrl: baseUrl,
           connectTimeout: const Duration(seconds: 30),
           receiveTimeout: const Duration(seconds: 30),
@@ -87,6 +88,14 @@ class WebHttpClient implements HttpClientPort {
   }
 
   final Dio _dio;
+  final String _baseUrl;
+
+  @override
+  String get baseUrl => _baseUrl;
+
+  /// Web uses cookies (withCredentials), not Bearer tokens.
+  @override
+  void setAuthToken(String? token) {}
 
   /// Called when the auth interceptor detects that the session is irrecoverable
   /// (e.g. the refresh endpoint returns 401). The web app wires this to the
@@ -431,6 +440,7 @@ class _SensitiveLogInterceptor extends Interceptor {
       DioExceptionType.connectionTimeout => 'Connection timed out',
       DioExceptionType.receiveTimeout => 'Receive timed out',
       DioExceptionType.sendTimeout => 'Send timed out',
+      DioExceptionType.transformTimeout => 'Response transform timed out',
       DioExceptionType.connectionError => 'Network connection error',
       DioExceptionType.cancel => 'Request cancelled',
       DioExceptionType.badResponse => 'Bad response (${statusCode ?? 'N/A'})',

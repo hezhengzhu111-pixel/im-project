@@ -100,6 +100,12 @@ pub(crate) fn validate_one_time_pre_key_signatures(
     keys: &[PreKeyEntry],
     signatures: &[PreKeySignatureEntry],
 ) -> Result<HashMap<i32, String>, AppError> {
+    // X3DH requires the signed pre-key signature, but does not require each
+    // one-time pre-key to be signed. Keep this extension optional for clients
+    // that support it, while validating it as an all-or-nothing set.
+    if signatures.is_empty() {
+        return Ok(HashMap::new());
+    }
     if signatures.len() != keys.len() {
         return Err(AppError::BadRequest(
             "one_time_pre_key_signatures count mismatch".to_string(),

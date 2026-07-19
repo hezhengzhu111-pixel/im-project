@@ -7,11 +7,13 @@ class GroupTile extends StatelessWidget {
   const GroupTile({
     required this.group,
     this.session,
+    this.isSelected = false,
     this.onTap,
     super.key,
   });
   final Group group;
   final ChatSession? session;
+  final bool isSelected;
   final VoidCallback? onTap;
 
   @override
@@ -21,50 +23,107 @@ class GroupTile extends StatelessWidget {
     final unreadCount = session?.unreadCount ?? 0;
     final memberCount = session?.memberCount ?? group.memberCount ?? 0;
 
-    return ListTile(
-      minVerticalPadding: 10,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-      leading: CircleAvatar(
-        radius: 22,
-        backgroundColor: ImTokens.wechatAvatarBg,
-        backgroundImage:
-            group.avatar != null ? NetworkImage(group.avatar!) : null,
-        child: group.avatar == null
-            ? Text(group.name.isNotEmpty ? group.name[0] : '?')
-            : null,
-      ),
-      title: Row(
-        children: [
-          Expanded(
-            child: Text(
-              group.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: ImTokens.wechatTextPrimary,
-                fontWeight: FontWeight.w500,
+    return Material(
+      color: isSelected ? ImTokens.wechatSelectedBg : Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: ImTokens.wechatHoverBg,
+        child: Container(
+          height: 64,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: const BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: ImTokens.wechatDivider,
+                width: 0.5,
               ),
             ),
           ),
-          if (unreadCount > 0)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: Badge(
-                label: Text('$unreadCount'),
-                child: const SizedBox(width: 8, height: 8),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  color: ImTokens.wechatAvatarBg,
+                  child: group.avatar != null
+                      ? Image.network(
+                          group.avatar!,
+                          fit: BoxFit.cover,
+                        )
+                      : Center(
+                          child: Text(
+                            group.name.isNotEmpty ? group.name[0] : '?',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              color: Color(0xFF4A4A4A),
+                            ),
+                          ),
+                        ),
+                ),
               ),
-            ),
-        ],
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            group.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: ImTokens.wechatTextPrimary,
+                            ),
+                          ),
+                        ),
+                        if (unreadCount > 0)
+                          Container(
+                            margin: const EdgeInsets.only(left: 6),
+                            constraints: const BoxConstraints(
+                              minWidth: 16,
+                              minHeight: 16,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: ImTokens.wechatUnread,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              unreadCount > 99 ? '99+' : '$unreadCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      lastMessageText ??
+                          '$memberCount ${loc.chatMemberCount(memberCount)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: ImTokens.wechatTextSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-      subtitle: Text(
-        lastMessageText ?? '$memberCount ${loc.chatMemberCount(memberCount)}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: ImTokens.wechatTextSecondary,
-            ),
-      ),
-      onTap: onTap,
     );
   }
 

@@ -25,6 +25,7 @@
 )]
 
 pub mod access_control;
+pub mod admin_internal;
 pub mod ai;
 pub mod auth;
 pub mod auth_helpers;

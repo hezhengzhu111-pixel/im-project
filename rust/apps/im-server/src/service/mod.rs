@@ -64,6 +64,19 @@ impl ImService {
         &self.inner.clients
     }
 
+    pub async fn claim_auth_nonce(&self, key: &str, ttl_ms: i64) -> redis::RedisResult<bool> {
+        let mut redis = self.inner.redis.clone();
+        let claimed: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg("1")
+            .arg("PX")
+            .arg(ttl_ms.max(60_000))
+            .arg("NX")
+            .query_async(&mut redis)
+            .await?;
+        Ok(claimed.is_some())
+    }
+
     pub async fn register_session(
         &self,
         user_id: String,

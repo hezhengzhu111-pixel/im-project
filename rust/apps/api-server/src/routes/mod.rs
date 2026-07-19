@@ -13,6 +13,7 @@ use axum::Router;
 
 pub fn api_routes() -> Router<AppState> {
     Router::new()
+        .merge(crate::admin_internal::routes())
         .merge(auth_routes::routes())
         .merge(file_routes::routes())
         .merge(message_routes::routes())

@@ -38,6 +38,10 @@ class ImTokens {
   static const double text2xl = 24;
   static const double text3xl = 30;
 
+  // ── Font Family ──
+  static const String fontFamilyCN =
+      'Microsoft YaHei, PingFang SC, Helvetica Neue, sans-serif';
+
   // ── Elevation ──
   static const double elevationNone = 0;
   static const double elevationSm = 1;
@@ -46,8 +50,14 @@ class ImTokens {
   static const double elevationXl = 8;
 
   // ── Layout Dimensions ──
-  static const double layoutChatSidebarWidth = 320;
-  static const double layoutSettingsAsideWidth = 340;
+  static const double layoutNavSidebarWidth = 64;
+  static const double layoutChatSidebarWidth = 280;
+  static const double layoutSessionListWidth = 280;
+  static const double layoutChatHeaderHeight = 52;
+  static const double layoutSessionTileHeight = 64;
+  static const double layoutInputToolbarHeight = 42;
+  static const double layoutSettingsAsideWidth = 220;
+  static const double layoutSettingsNavWidth = 220;
   static const double layoutSectionGap = 12;
   static const double layoutPanelPadding = 16;
   static const double layoutItemGap = 8;
@@ -57,7 +67,26 @@ class ImTokens {
   static const double breakpointTablet = 900;
   static const double breakpointDesktop = 1200;
 
-  // ── Neumorphic Shadows ──
+  // ── WeChat Shadows ──
+  static const List<BoxShadow> wechatPanelShadow = [
+    BoxShadow(color: Color(0x0A000000), blurRadius: 6, offset: Offset(1, 0)),
+  ];
+  static const List<BoxShadow> wechatPopupShadow = [
+    BoxShadow(color: Color(0x19000000), blurRadius: 8, offset: Offset(0, 2)),
+  ];
+  static const List<BoxShadow> wechatContextShadow = [
+    BoxShadow(color: Color(0x33000000), blurRadius: 12, offset: Offset(0, 4)),
+  ];
+
+  // ── WeChat Context Menu Colors ──
+  static const Color wechatContextBg = Color(0xFFFFFFFF);
+  static const Color wechatContextHover = Color(0xFFF5F5F5);
+  static const Color wechatContextDivider = Color(0xFFE5E5E5);
+  static const Color wechatTimeLabel = Color(0xFFB0B0B0);
+  static const Color wechatTypingDot = Color(0xFF999999);
+  static const Color wechatMentionBg = Color(0xFFE8F5E9);
+
+  // ── Neumorphic Shadows (deprecated - use wechat shadows) ──
   static const List<BoxShadow> neumorphicInset = [
     BoxShadow(
       color: Color(0xFFd1d1d4),

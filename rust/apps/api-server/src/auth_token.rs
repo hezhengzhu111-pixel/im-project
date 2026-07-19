@@ -11,7 +11,8 @@ use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, 
 use redis::AsyncCommands;
 use uuid::Uuid;
 
-const REFRESH_JTI_KEY_PREFIX: &str = "auth:refresh:jti:";
+const REFRESH_SESSION_KEY_PREFIX: &str = "auth:refresh:session:";
+const REFRESH_SESSION_SET_PREFIX: &str = "auth:refresh:sessions:";
 const USER_RESOURCE_KEY_PREFIX: &str = "auth:user:";
 const REVOKED_TOKEN_KEY_PREFIX: &str = "auth:revoked:token:";
 const USER_REVOKE_AFTER_KEY_PREFIX: &str = "auth:user:revoke_after:";
@@ -30,13 +31,29 @@ pub(crate) async fn refresh(
     body: Bytes,
 ) -> Result<(StatusCode, HeaderMap, Json<ApiResponse<RefreshResponseDto>>), AppError> {
     let mut request: RefreshTokenRequest = optional_json(&body)?;
+    let header_refresh = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| normalize_bearer(Some(value)));
+    let native_transport = request
+        .refresh_token
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        || header_refresh.is_some();
     if request.refresh_token.as_deref().is_none_or(str::is_empty) {
-        request.refresh_token = cookie_value(&headers, &state.config.refresh_cookie_name);
+        request.refresh_token =
+            header_refresh.or_else(|| cookie_value(&headers, &state.config.refresh_cookie_name));
     }
     let token_pair = refresh_token_pair(&state, request).await?;
     let mut response_headers = HeaderMap::new();
     append_auth_cookies(&mut response_headers, &state.config, &token_pair, &headers)?;
     let response = RefreshResponseDto {
+        access_token: native_transport
+            .then(|| token_pair.access_token.clone())
+            .flatten(),
+        refresh_token: native_transport
+            .then(|| token_pair.refresh_token.clone())
+            .flatten(),
         expires_in_ms: token_pair.expires_in_ms,
         refresh_expires_in_ms: token_pair.refresh_expires_in_ms,
         authenticated: true,
@@ -92,7 +109,7 @@ pub(crate) async fn internal_issue_token(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<TokenPairDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let request: IssueTokenRequest = required_json(&body)?;
     Ok(Json(ApiResponse::success(
         issue_token_pair(&state, request).await?,
@@ -111,7 +128,7 @@ pub(crate) async fn internal_revoke_token(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<TokenRevokeResultDto>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let request: RevokeTokenRequest = required_json(&body)?;
     Ok(Json(ApiResponse::success(
         revoke_token(&state, request).await?,
@@ -131,24 +148,31 @@ pub(crate) async fn internal_revoke_user_tokens(
     Path(user_id): Path<i64>,
     body: Bytes,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
-    {
-        let mut redis = state.redis_manager.clone();
-        redis
-            .set_ex::<_, _, ()>(
-                format!("{}{}", USER_REVOKE_AFTER_KEY_PREFIX, user_id),
-                time::now_ms().to_string(),
-                state.config.revoked_token_ttl_seconds,
-            )
-            .await?;
-        redis
-            .del::<_, ()>(format!("{}{}", REFRESH_JTI_KEY_PREFIX, user_id))
-            .await?;
-        redis
-            .del::<_, ()>(format!("{}{}", USER_RESOURCE_KEY_PREFIX, user_id))
-            .await?;
-    }
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
+    revoke_user_tokens(&state, user_id).await?;
     Ok(Json(ApiResponse::success(true)))
+}
+
+pub(crate) async fn revoke_user_tokens(state: &AppState, user_id: i64) -> Result<(), AppError> {
+    let mut redis = state.redis_manager.clone();
+    redis
+        .set_ex::<_, _, ()>(
+            format!("{}{}", USER_REVOKE_AFTER_KEY_PREFIX, user_id),
+            time::now_ms().to_string(),
+            state.config.revoked_token_ttl_seconds,
+        )
+        .await?;
+    let session_set_key = format!("{}{}", REFRESH_SESSION_SET_PREFIX, user_id);
+    redis::cmd("EVAL")
+        .arg("local keys=redis.call('SMEMBERS',KEYS[1]); for _,key in ipairs(keys) do redis.call('DEL',key) end; redis.call('DEL',KEYS[1]); return #keys")
+        .arg(1)
+        .arg(session_set_key)
+        .query_async::<i64>(&mut redis)
+        .await?;
+    redis
+        .del::<_, ()>(format!("{}{}", USER_RESOURCE_KEY_PREFIX, user_id))
+        .await?;
+    Ok(())
 }
 
 /// 签发 JWT access + refresh 令牌对。
@@ -198,11 +222,25 @@ pub(crate) async fn issue_token_pair(
         refresh_expires_in_ms: Some(refresh_expiration_ms),
     };
     let mut redis = state.redis_manager.clone();
-    redis::cmd("SET")
-        .arg(format!("{}{}", REFRESH_JTI_KEY_PREFIX, user_id))
-        .arg(refresh_jti)
+    let session_key = refresh_session_key(user_id, &refresh_jti);
+    let session_set_key = format!("{}{}", REFRESH_SESSION_SET_PREFIX, user_id);
+    let session_set_ttl_seconds = refresh_expiration_ms.saturating_add(999) / 1000;
+    redis::pipe()
+        .atomic()
+        .cmd("SET")
+        .arg(&session_key)
+        .arg("1")
         .arg("PX")
         .arg(refresh_expiration_ms)
+        .ignore()
+        .cmd("SADD")
+        .arg(&session_set_key)
+        .arg(&session_key)
+        .ignore()
+        .cmd("EXPIRE")
+        .arg(&session_set_key)
+        .arg(session_set_ttl_seconds)
+        .ignore()
         .query_async::<()>(&mut redis)
         .await?;
     Ok(dto)
@@ -233,17 +271,15 @@ pub(crate) async fn refresh_token_pair(
         .as_deref()
         .ok_or_else(|| AppError::Unauthorized("TOKEN_INVALID".to_string()))?;
 
-    let cas_refresh_jti = uuid::Uuid::new_v4().to_string();
     {
-        let key = format!("{}{}", REFRESH_JTI_KEY_PREFIX, user_id);
+        let key = refresh_session_key(user_id, refresh_jti);
+        let session_set_key = format!("{}{}", REFRESH_SESSION_SET_PREFIX, user_id);
         let mut redis = state.redis_manager.clone();
         let ok: redis::RedisResult<i32> = redis::cmd("EVAL")
-            .arg("if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]) return 1 else return 0 end")
-            .arg(1)
+            .arg("if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('DEL', KEYS[1]); redis.call('SREM', KEYS[2], KEYS[1]); return 1 else return 0 end")
+            .arg(2)
             .arg(&key)
-            .arg(refresh_jti)
-            .arg(&cas_refresh_jti)
-            .arg(state.config.refresh_expiration_ms)
+            .arg(&session_set_key)
             .query_async(&mut redis)
             .await;
         match ok {
@@ -269,6 +305,38 @@ pub(crate) async fn refresh_token_pair(
         },
     )
     .await
+}
+
+pub(crate) async fn revoke_refresh_session(
+    state: &AppState,
+    refresh_token: &str,
+) -> Result<(), AppError> {
+    let parsed = parse_token(Some(refresh_token), &state.config.refresh_secret, true);
+    if parsed.token_type.as_deref() != Some("refresh") {
+        return Ok(());
+    }
+    let (Some(user_id), Some(jti)) = (parsed.user_id, parsed.jti.as_deref()) else {
+        return Ok(());
+    };
+    let key = refresh_session_key(user_id, jti);
+    let session_set_key = format!("{}{}", REFRESH_SESSION_SET_PREFIX, user_id);
+    let mut redis = state.redis_manager.clone();
+    redis::pipe()
+        .atomic()
+        .cmd("DEL")
+        .arg(&key)
+        .ignore()
+        .cmd("SREM")
+        .arg(session_set_key)
+        .arg(key)
+        .ignore()
+        .query_async::<()>(&mut redis)
+        .await?;
+    Ok(())
+}
+
+fn refresh_session_key(user_id: i64, jti: &str) -> String {
+    format!("{}{}:{}", REFRESH_SESSION_KEY_PREFIX, user_id, jti)
 }
 
 pub(crate) async fn validate_access_token_result(

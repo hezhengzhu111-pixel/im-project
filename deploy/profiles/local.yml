@@ -1,0 +1,33 @@
+# 本地开发 profile
+# 用法: python scripts/imctl.py dev --profile local
+
+environment: local
+
+services:
+  default:
+    - im-server
+    - im-api-server
+    - im-frontend
+    - im-admin-server
+  include_ai: false
+
+build:
+  docker: false
+  pull: false
+  parallel: true
+  profile: debug
+
+database:
+  auto_init: true
+  auto_migrate: true
+
+health:
+  timeout: 180
+  wait: true
+
+logging:
+  verbose: false
+  debug: false
+
+reports:
+  generate: false

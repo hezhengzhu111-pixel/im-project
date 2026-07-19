@@ -27,6 +27,15 @@ class FakeFilePickerPort implements FilePickerPort {
 /// configurable callbacks.
 class FakeHttpClientPort implements HttpClientPort {
   final List<(String method, String path, dynamic body)> requests = [];
+  String? authToken;
+
+  @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {
+    authToken = token;
+  }
 
   Future<ApiResponse<T>> Function<T>(
     String path, {

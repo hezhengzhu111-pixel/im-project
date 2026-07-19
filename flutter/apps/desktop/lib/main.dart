@@ -38,7 +38,7 @@ void main() async {
   final rustGateway = FrbRustGateway();
 
   // Initialize logger first so Rust bridge failures are visible in logs.
-  AppLogger.init(
+  await AppLogger.init(
     errorReporter: NoopErrorReporterAdapter(),
   );
 
@@ -48,7 +48,7 @@ void main() async {
   try {
     await rustGateway.init();
   } catch (e, st) {
-    AppLogger.instance.error('Rust bridge initialization failed', e, st, 'rust');
+    AppLogger().error('Rust bridge initialization failed', e, st, 'rust');
     runApp(const FatalStartupApp(
       title: '客户端启动失败',
       message:
@@ -69,7 +69,10 @@ void main() async {
 
   final storageService = await DesktopStorageService.create();
   final secureStorageService = DesktopSecureStorageAdapter();
-  final networkService = DesktopNetworkService(baseUrl: apiBase);
+  final networkService = DesktopNetworkService(
+    baseUrl: apiBase,
+    secureStorage: secureStorageService,
+  );
 
   runApp(ProviderScope(
     overrides: [

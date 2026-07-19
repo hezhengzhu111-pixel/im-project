@@ -24,7 +24,6 @@ class _SessionTileState extends State<SessionTile> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final lastMsg = widget.session.lastMessage;
     final isPinned =
         widget.session.isPinned == true || widget.session.pinned == true;
@@ -50,17 +49,20 @@ class _SessionTileState extends State<SessionTile> {
           child: InkWell(
             onTap: widget.onTap,
             child: Container(
-              height: 72,
+              height: 64,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(color: theme.dividerColor),
+                  bottom: BorderSide(
+                    color: ImTokens.wechatDivider,
+                    width: 0.5,
+                  ),
                 ),
               ),
               child: Row(
                 children: [
                   CircleAvatar(
-                    radius: 23,
+                    radius: 22,
                     backgroundColor: ImTokens.wechatAvatarBg,
                     backgroundImage: widget.session.targetAvatar != null
                         ? NetworkImage(widget.session.targetAvatar!)
@@ -72,7 +74,7 @@ class _SessionTileState extends State<SessionTile> {
                                 : '?',
                             style: const TextStyle(
                               color: Color(0xFF4A4A4A),
-                              fontSize: 18,
+                              fontSize: 16,
                               fontWeight: FontWeight.w600,
                             ),
                           )
@@ -91,10 +93,10 @@ class _SessionTileState extends State<SessionTile> {
                                 widget.session.targetName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w500,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w400,
                                   color: ImTokens.wechatTextPrimary,
-                                  fontSize: 15,
+                                  fontSize: 14,
                                 ),
                               ),
                             ),
@@ -102,31 +104,31 @@ class _SessionTileState extends State<SessionTile> {
                               const SizedBox(width: 4),
                               Icon(
                                 Icons.push_pin,
-                                size: 13,
-                                color: ImTokens.wechatTextSecondary,
+                                size: 12,
+                                color: ImTokens.wechatTextTertiary,
                               ),
                             ],
                             if (isMuted) ...[
                               const SizedBox(width: 4),
                               Icon(
                                 Icons.volume_off,
-                                size: 14,
-                                color: ImTokens.wechatTextSecondary,
+                                size: 13,
+                                color: ImTokens.wechatTextTertiary,
                               ),
                             ],
                             if (widget.session.lastMessageTime != null) ...[
                               const SizedBox(width: 8),
                               Text(
                                 _formatTime(widget.session.lastMessageTime!),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: ImTokens.wechatTextSecondary,
-                                  fontSize: 12,
+                                style: const TextStyle(
+                                  color: ImTokens.wechatTextTertiary,
+                                  fontSize: 11,
                                 ),
                               ),
                             ],
                           ],
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         Row(
                           children: [
                             Expanded(
@@ -134,25 +136,25 @@ class _SessionTileState extends State<SessionTile> {
                                 _lastMessagePreview(lastMsg),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
+                                style: const TextStyle(
                                   color: ImTokens.wechatTextSecondary,
-                                  fontSize: 13,
+                                  fontSize: 12,
                                 ),
                               ),
                             ),
                             if (widget.session.unreadCount > 0)
                               Container(
-                                margin: const EdgeInsets.only(left: 8),
+                                margin: const EdgeInsets.only(left: 6),
                                 constraints: const BoxConstraints(
-                                  minWidth: 18,
-                                  minHeight: 18,
+                                  minWidth: 16,
+                                  minHeight: 16,
                                 ),
                                 padding:
-                                    const EdgeInsets.symmetric(horizontal: 5),
+                                    const EdgeInsets.symmetric(horizontal: 4),
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: ImTokens.wechatUnread,
-                                  borderRadius: BorderRadius.circular(9),
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
                                   widget.session.unreadCount > 99
@@ -160,8 +162,8 @@ class _SessionTileState extends State<SessionTile> {
                                       : '${widget.session.unreadCount}',
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                               ),
@@ -183,10 +185,10 @@ class _SessionTileState extends State<SessionTile> {
     if (message == null) return '';
     if (message.content.trim().isNotEmpty) return message.content;
     return switch (message.messageType.toUpperCase()) {
-      'IMAGE' => '[Image]',
-      'FILE' => '[File]',
-      'VOICE' => '[Voice]',
-      'VIDEO' => '[Video]',
+      'IMAGE' => '[图片]',
+      'FILE' => '[文件]',
+      'VOICE' => '[语音]',
+      'VIDEO' => '[视频]',
       _ => '',
     };
   }

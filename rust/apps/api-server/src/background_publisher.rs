@@ -317,7 +317,7 @@ impl EventPublisher {
         }
         let mut publish_pipe = redis::pipe();
         for event in &events {
-            redis_streams::append_event_cmd(
+            redis_streams::append_event_once_cmd(
                 &mut publish_pipe,
                 &self.stream.stream_key,
                 config.event_stream_max_len,
