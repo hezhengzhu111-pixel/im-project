@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import socket
 import sys
 from pathlib import Path
 
@@ -182,11 +183,26 @@ def deploy_console_fast() -> list:
     ]
 
 
+def _available_tcp_ports(count: int) -> list[str]:
+    """Select distinct currently available loopback ports for an isolated gate."""
+    sockets: list[socket.socket] = []
+    try:
+        for _ in range(count):
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            sockets.append(server)
+        return [str(server.getsockname()[1]) for server in sockets]
+    finally:
+        for server in sockets:
+            server.close()
+
+
 def main_full_dependency_env() -> dict[str, str]:
     # Get runtime context for auto-derived URLs
     ctx = _get_runtime_context()
-    mysql_port = os.environ.get("IM_MAIN_FULL_MYSQL_PORT", "13306")
-    redis_port = os.environ.get("IM_MAIN_FULL_REDIS_PORT", "16379")
+    default_mysql_port, default_redis_port = _available_tcp_ports(2)
+    mysql_port = os.environ.get("IM_MAIN_FULL_MYSQL_PORT", default_mysql_port)
+    redis_port = os.environ.get("IM_MAIN_FULL_REDIS_PORT", default_redis_port)
     mysql_password = ctx.mysql_root_password
     redis_password = ctx.redis_password
     mysql_url = f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db"
@@ -213,9 +229,10 @@ def main_full_dependency_env() -> dict[str, str]:
 
 
 def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
-    mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", "13307")
-    redis_port = os.environ.get("IM_GRAY_REDIS_PORT", "16380")
-    api_port = os.environ.get("IM_GRAY_API_PORT", "18082")
+    default_mysql_port, default_redis_port, default_api_port = _available_tcp_ports(3)
+    mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", default_mysql_port)
+    redis_port = os.environ.get("IM_GRAY_REDIS_PORT", default_redis_port)
+    api_port = os.environ.get("IM_GRAY_API_PORT", default_api_port)
     mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD")
     redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD")
     if not mysql_password:
