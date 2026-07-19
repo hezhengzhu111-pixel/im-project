@@ -1,12 +1,9 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "integration-tests")]
 
-use api_server_rs::config::AppConfig;
 use api_server_rs::web;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use im_common::auth::Claims;
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -15,11 +12,11 @@ async fn test_app() -> axum::Router {
     web::create_test_app().await
 }
 
-fn unique_user() -> (i64, String) {
-    let raw_id = Uuid::new_v4().as_u64_pair().0 % 1_000_000_000_000_000;
-    let user_id = i64::try_from(raw_id).unwrap_or(1);
-    let username = format!("push_{user_id}");
-    (user_id, username)
+fn unique_username() -> String {
+    format!(
+        "pu{:0>13}",
+        Uuid::new_v4().as_u64_pair().0 % 1_000_000_000_000_000
+    )
 }
 
 async fn read_json(response: axum::response::Response<Body>) -> Value {
@@ -29,33 +26,43 @@ async fn read_json(response: axum::response::Response<Body>) -> Value {
     serde_json::from_slice(&bytes).expect("parse json")
 }
 
-async fn issue_access_token(
-    user_id: i64,
-    username: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let config = AppConfig::from_env();
-    let claims = Claims {
-        user_id,
-        username: username.to_string(),
-        typ: "access".to_string(),
-        jti: Some(Uuid::new_v4().to_string()),
-        sub: Some(username.to_string()),
-        iat: Some(1_000_000),
-        exp: 9_999_999_999,
-    };
-    let token = encode(
-        &Header::new(Algorithm::HS512),
-        &claims,
-        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
-    )?;
-    Ok(token)
+async fn register_and_login(app: &axum::Router) -> Result<String, Box<dyn std::error::Error>> {
+    let username = unique_username();
+    let password = "Test1234";
+    let register_request = Request::builder()
+        .uri("/api/user/register")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({
+            "username": username,
+            "password": password,
+            "nickname": "PushTester"
+        }))?))?;
+    let register_response = app.clone().oneshot(register_request).await?;
+    assert_eq!(register_response.status(), StatusCode::OK);
+
+    let login_request = Request::builder()
+        .uri("/api/user/login")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({
+            "username": username,
+            "password": password
+        }))?))?;
+    let login_response = app.clone().oneshot(login_request).await?;
+    assert_eq!(login_response.status(), StatusCode::OK);
+    let login_json = read_json(login_response).await;
+    let token = login_json["data"]["token"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or("login response has no access token")?;
+    Ok(token.to_string())
 }
 
 #[tokio::test]
 async fn register_and_rotate_push_device_token() -> Result<(), Box<dyn std::error::Error>> {
     let app = test_app().await;
-    let (user_id, username) = unique_user();
-    let token = issue_access_token(user_id, &username).await?;
+    let token = register_and_login(&app).await?;
 
     let register_request = Request::builder()
         .uri("/api/push/devices/register")
@@ -100,8 +107,7 @@ async fn register_and_rotate_push_device_token() -> Result<(), Box<dyn std::erro
 #[tokio::test]
 async fn unregister_push_device_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
     let app = test_app().await;
-    let (user_id, username) = unique_user();
-    let token = issue_access_token(user_id, &username).await?;
+    let token = register_and_login(&app).await?;
 
     let unregister_request = |reason: &str| {
         Request::builder()
@@ -131,8 +137,7 @@ async fn unregister_push_device_is_idempotent() -> Result<(), Box<dyn std::error
 #[tokio::test]
 async fn push_settings_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let app = test_app().await;
-    let (user_id, username) = unique_user();
-    let token = issue_access_token(user_id, &username).await?;
+    let token = register_and_login(&app).await?;
 
     let default_request = Request::builder()
         .uri("/api/push/settings")
