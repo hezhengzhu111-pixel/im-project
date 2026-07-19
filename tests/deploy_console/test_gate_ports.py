@@ -35,6 +35,21 @@ class GatePortIsolationTests(unittest.TestCase):
             env["IM_MYSQL_CONTAINER"],
             f"{env['COMPOSE_PROJECT_NAME']}-im-mysql-1",
         )
+        exposed_ports = [
+            env[name]
+            for name in (
+                "MYSQL_PORT",
+                "REDIS_PORT",
+                "REDIS_GROUP_HOT_PORT",
+                "REDIS_PRIVATE_HOT_PORT",
+                "GATEWAY_PORT",
+                "IM_SERVER_PORT",
+                "SPRING_AI_PORT",
+                "FRONTEND_PORT",
+                "ADMIN_SERVER_PORT",
+            )
+        ]
+        self.assertEqual(len(exposed_ports), len(set(exposed_ports)))
         self.assertNotEqual(
             env["IM_INTERNAL_SECRET"],
             "im-internal-secret-im-internal-secret-im-internal-secret-im",

@@ -303,42 +303,47 @@ def main() -> int:
         results.append(rr)
 
     # Use deployment system for middleware + database (no direct compose calls)
-    results.append(
-        run_command(
-            "deploy stack",
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "imctl.py"),
-                "--profile",
-                ctx.profile,
-                "up",
-            ],
-            ROOT,
-            artifact_dir,
-            timeout=1800,
-        )
+    deploy_result = run_command(
+        "deploy stack",
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "imctl.py"),
+            "--profile",
+            ctx.profile,
+            "up",
+        ],
+        ROOT,
+        artifact_dir,
+        timeout=1800,
     )
+    results.append(deploy_result)
+    if deploy_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
     # Run database migrations through imctl
-    results.append(
-        run_command(
-            "database migrate",
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "imctl.py"),
-                "--profile",
-                ctx.profile,
-                "advanced",
-                "db",
-                "migrate",
-            ],
-            ROOT,
-            artifact_dir,
-            timeout=300,
-        )
+    migration_result = run_command(
+        "database migrate",
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "imctl.py"),
+            "--profile",
+            ctx.profile,
+            "advanced",
+            "db",
+            "migrate",
+        ],
+        ROOT,
+        artifact_dir,
+        timeout=300,
     )
+    results.append(migration_result)
+    if migration_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
-    results.append(wait_for_health(base_url, args.health_timeout, artifact_dir))
+    health_result = wait_for_health(base_url, args.health_timeout, artifact_dir)
+    results.append(health_result)
+    if health_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
     # Sync source to isolated build/work before cargo build
     ensure_work_workspace()

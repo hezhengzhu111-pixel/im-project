@@ -235,10 +235,26 @@ def main_full_dependency_env() -> dict[str, str]:
 
 def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
     ctx = _get_runtime_context()
-    default_mysql_port, default_redis_port, default_api_port = _available_tcp_ports(3)
+    (
+        default_mysql_port,
+        default_redis_port,
+        default_group_hot_port,
+        default_private_hot_port,
+        default_api_port,
+        default_im_server_port,
+        default_spring_ai_port,
+        default_frontend_port,
+        default_admin_port,
+    ) = _available_tcp_ports(9)
     mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", default_mysql_port)
     redis_port = os.environ.get("IM_GRAY_REDIS_PORT", default_redis_port)
+    group_hot_port = os.environ.get("IM_GRAY_GROUP_HOT_PORT", default_group_hot_port)
+    private_hot_port = os.environ.get("IM_GRAY_PRIVATE_HOT_PORT", default_private_hot_port)
     api_port = os.environ.get("IM_GRAY_API_PORT", default_api_port)
+    im_server_port = os.environ.get("IM_GRAY_IM_SERVER_PORT", default_im_server_port)
+    spring_ai_port = os.environ.get("IM_GRAY_SPRING_AI_PORT", default_spring_ai_port)
+    frontend_port = os.environ.get("IM_GRAY_FRONTEND_PORT", default_frontend_port)
+    admin_port = os.environ.get("IM_GRAY_ADMIN_PORT", default_admin_port)
     mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD") or ctx.mysql_root_password
     redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD") or ctx.redis_password
     project_name = os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate")
@@ -263,7 +279,13 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
         "GLOBAL_DOCKER_NETWORK": f"{project_name}-im-network",
         "MYSQL_PORT": mysql_port,
         "REDIS_PORT": redis_port,
+        "REDIS_GROUP_HOT_PORT": group_hot_port,
+        "REDIS_PRIVATE_HOT_PORT": private_hot_port,
         "GATEWAY_PORT": api_port,
+        "IM_SERVER_PORT": im_server_port,
+        "SPRING_AI_PORT": spring_ai_port,
+        "FRONTEND_PORT": frontend_port,
+        "ADMIN_SERVER_PORT": admin_port,
         "MYSQL_ROOT_PASSWORD": mysql_password,
         "REDIS_PASSWORD": redis_password,
         "IM_INTERNAL_SECRET": internal_secret,
