@@ -312,7 +312,6 @@ def main() -> int:
                 "--profile",
                 ctx.profile,
                 "up",
-                "--server",
             ],
             ROOT,
             artifact_dir,

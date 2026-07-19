@@ -29,6 +29,16 @@ class GatePortIsolationTests(unittest.TestCase):
         self.assertTrue(env["MYSQL_ROOT_PASSWORD"])
         self.assertTrue(env["REDIS_PASSWORD"])
         self.assertIn(env["MYSQL_PORT"], env["IM_DB_URL"])
+        self.assertEqual(env["IM_DEPLOY_PROFILE"], "sit")
+        self.assertEqual(env["GATEWAY_PORT"], env["IM_API_BASE"].rsplit(":", 1)[1])
+        self.assertEqual(
+            env["IM_MYSQL_CONTAINER"],
+            f"{env['COMPOSE_PROJECT_NAME']}-im-mysql-1",
+        )
+        self.assertNotEqual(
+            env["IM_INTERNAL_SECRET"],
+            "im-internal-secret-im-internal-secret-im-internal-secret-im",
+        )
 
     def test_main_full_uses_offline_verification_delivery(self) -> None:
         env = gray_gate.main_full_dependency_env()

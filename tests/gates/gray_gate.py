@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import shutil
 import socket
 import sys
@@ -240,13 +241,15 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
     api_port = os.environ.get("IM_GRAY_API_PORT", default_api_port)
     mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD") or ctx.mysql_root_password
     redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD") or ctx.redis_password
-    internal_secret = os.environ.get(
-        "IM_GRAY_INTERNAL_SECRET",
-        "im-internal-secret-im-internal-secret-im-internal-secret-im",
+    project_name = os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate")
+    internal_secret = (
+        os.environ.get("IM_GRAY_INTERNAL_SECRET")
+        or os.environ.get("IM_INTERNAL_SECRET")
+        or secrets.token_urlsafe(64)
     )
     resolved_base_url = os.environ.get("IM_GRAY_API_BASE", base_url)
-    if resolved_base_url == "http://localhost:8082":
-        resolved_base_url = f"http://localhost:{api_port}"
+    if resolved_base_url in {"http://localhost:8082", "http://127.0.0.1:8082"}:
+        resolved_base_url = f"http://127.0.0.1:{api_port}"
     resolved_db_url = os.environ.get(
         "IM_GRAY_DB_URL",
         db_url
@@ -255,14 +258,16 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
     )
     redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
     return {
-        "COMPOSE_PROJECT_NAME": os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate"),
+        "IM_DEPLOY_PROFILE": "sit",
+        "COMPOSE_PROJECT_NAME": project_name,
+        "GLOBAL_DOCKER_NETWORK": f"{project_name}-im-network",
         "MYSQL_PORT": mysql_port,
         "REDIS_PORT": redis_port,
-        "API_SERVER_PORT": api_port,
+        "GATEWAY_PORT": api_port,
         "MYSQL_ROOT_PASSWORD": mysql_password,
         "REDIS_PASSWORD": redis_password,
         "IM_INTERNAL_SECRET": internal_secret,
-        "IM_MYSQL_CONTAINER": f"{os.environ.get('IM_GRAY_COMPOSE_PROJECT', 'im-gray-release-gate')}-mysql-1",
+        "IM_MYSQL_CONTAINER": f"{project_name}-im-mysql-1",
         "IM_API_BASE": resolved_base_url,
         "IM_DB_URL": resolved_db_url,
         "MYSQL_URL": resolved_db_url,
@@ -417,24 +422,31 @@ def gray_release(base_url: str, db_url: str) -> list:
     if shutil.which("docker") is None:
         results.append(skip_step("Docker compose SIT", "docker is not available; gray-release critical step NOT RUN", critical=True))
         return results
-    results.append(
-        run_step(
-            "P1 SIT gate",
-            [
-                PYTHON,
-                str(TESTS_SIT / "p1_sit_gate.py"),
-                "--base-url",
-                gray_base_url,
-                "--db-url",
-                gray_db_url,
-            ],
-            cwd=ROOT,
-            timeout=7200,
-            env=gray_env,
-        )
+    p1_result = run_step(
+        "P1 SIT gate",
+        [
+            PYTHON,
+            str(TESTS_SIT / "p1_sit_gate.py"),
+            "--base-url",
+            gray_base_url,
+            "--db-url",
+            gray_db_url,
+        ],
+        cwd=ROOT,
+        timeout=7200,
+        env=gray_env,
     )
-    results.append(
-        run_step(
+    results.append(p1_result)
+    if p1_result.status == "FAIL":
+        results.append(
+            skip_step(
+                "Backend full API SIT",
+                "P1 SIT failed; backend API SIT was not run against an unhealthy stack",
+                critical=True,
+            )
+        )
+    else:
+        results.append(run_step(
             "Backend full API SIT",
             [
                 PYTHON,
@@ -449,12 +461,11 @@ def gray_release(base_url: str, db_url: str) -> list:
             cwd=ROOT,
             timeout=3600,
             env=gray_env,
-        )
-    )
+        ))
     results.append(
         run_step(
             "Gray release stack cleanup",
-            [PYTHON, str(ROOT / "scripts" / "imctl.py"), "--profile", "sit", "down"],
+            [*_compose_base(gray_env), "down", "--remove-orphans", "--volumes"],
             cwd=ROOT,
             timeout=600,
             env=gray_env,

@@ -29,7 +29,11 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 from deploy_utils import DEFAULT_RUNTIME_ENV_FILE, load_env_file
 
