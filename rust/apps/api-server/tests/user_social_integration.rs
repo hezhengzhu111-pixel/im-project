@@ -475,12 +475,7 @@ async fn test_search_empty_keyword() {
     let username = unique_username("se");
     let user = register_and_login(&app, &username, "Pass1234").await;
 
-    let resp = get(
-        &app,
-        "/api/user/search?keyword=",
-        Some(&user.token),
-    )
-    .await;
+    let resp = get(&app, "/api/user/search?keyword=", Some(&user.token)).await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST);
 }
 
