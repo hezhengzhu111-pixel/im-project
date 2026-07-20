@@ -34,6 +34,15 @@ class BuildOptions:
     parallel: bool = True
 
 
+DOCKER_IMAGES = {
+    "im-api-server": "im-project-sit/im-api-server:latest",
+    "im-server": "im-project-sit/im-server:latest",
+    "im-frontend": "im-project-sit/im-frontend:latest",
+    "im-admin-server": "im-project-sit/im-admin-server:latest",
+    "im-spring-ai": "im-project-sit/im-spring-ai:latest",
+}
+
+
 def _run(command: Sequence[object], *, cwd: Path, env: dict[str, str] | None = None, capture_output: bool = False):
     printable = " ".join(str(part) for part in command)
     print(f"$ {printable} (cwd: {paths.relative(cwd)})")
@@ -310,31 +319,20 @@ def build_docker_images(config: DeploymentConfig, services: Sequence[str], *, pa
     cmd = [*compose_base_command(config), "build", "--parallel", *services]
     run_command(cmd, cwd=config.project_dir)
 
-    if not package_images:
-        return
-
-    docker = _ensure_tool("Docker", ["docker"])
-    dist_images_dir = paths.DIST_DIR / "images"
-    dist_images_dir.mkdir(parents=True, exist_ok=True)
-
-    DOCKER_IMAGES = {
-        "im-api-server": "im-project-sit/im-api-server:latest",
-        "im-server": "im-project-sit/im-server:latest",
-        "im-frontend": "im-project-sit/im-frontend:latest",
-        "im-admin-server": "im-project-sit/im-admin-server:latest",
-        "im-spring-ai": "im-project-sit/im-spring-ai:latest",
-    }
-
     generated: dict[str, str] = {}
-    for service in services:
-        image = DOCKER_IMAGES.get(service)
-        if not image:
-            continue
+    if package_images:
+        docker = _ensure_tool("Docker", ["docker"])
+        dist_images_dir = paths.DIST_DIR / "images"
+        dist_images_dir.mkdir(parents=True, exist_ok=True)
+        for service in services:
+            image = DOCKER_IMAGES.get(service)
+            if not image:
+                continue
 
-        tar_path = dist_images_dir / f"{service}.tar"
-        _run([docker, "save", "-o", str(tar_path), image], cwd=paths.PROJECT_ROOT, env=_docker_env())
-        generated[service] = paths.relative(tar_path)
-        print(f"[BUILD] Docker image: {paths.relative(tar_path)}")
+            tar_path = dist_images_dir / f"{service}.tar"
+            _run([docker, "save", "-o", str(tar_path), image], cwd=paths.PROJECT_ROOT, env=_docker_env())
+            generated[service] = paths.relative(tar_path)
+            print(f"[BUILD] Docker image: {paths.relative(tar_path)}")
 
     # Update manifest
     manifest = {}

@@ -6,7 +6,29 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deploy_system import releases, remote
+from deploy_system import builder, releases, remote
+
+
+class BuilderManifestTests(unittest.TestCase):
+    def test_docker_build_records_every_image_without_tar_packaging(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest = Path(temporary) / "manifest.json"
+            config = mock.Mock(project_dir=Path(temporary))
+            services = list(builder.DOCKER_IMAGES)
+            with (
+                mock.patch.object(builder.paths, "MANIFEST_FILE", manifest),
+                mock.patch.object(builder, "compose_base_command", return_value=["docker", "compose"]),
+                mock.patch.object(builder, "run_command") as run_command,
+            ):
+                builder.build_docker_images(config, services, package_images=False)
+
+            run_command.assert_called_once()
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(data["docker_image_names"], builder.DOCKER_IMAGES)
+            self.assertEqual(
+                set(data["docker_image_names"]), set(releases.APPLICATION_SERVICES)
+            )
+            self.assertEqual(data["docker_image_tar_paths"], {})
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
