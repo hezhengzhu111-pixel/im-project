@@ -99,6 +99,7 @@ class HttpResult:
 class ApiClient:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
+        self.default_headers: dict[str, str] = {}
         self.cookies = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self.cookies)
@@ -116,7 +117,7 @@ class ApiClient:
         content_type: str | None = None,
     ) -> HttpResult:
         url = path if path.startswith("http") else f"{self.base_url}{path}"
-        request_headers = dict(headers or {})
+        request_headers = {**self.default_headers, **(headers or {})}
         data = body
         if json_body is not None:
             data = json.dumps(json_body).encode("utf-8")
@@ -179,6 +180,9 @@ class ApiClient:
 
     def auth_headers(self, token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
+
+    def set_access_token(self, token: str) -> None:
+        self.default_headers = self.auth_headers(token)
 
     def cookie_header(self) -> str:
         return "; ".join(f"{cookie.name}={cookie.value}" for cookie in self.cookies)
@@ -552,19 +556,43 @@ def main() -> int:
     alice_headers = alice.auth_headers(alice_token)
     bob_headers = bob.auth_headers(bob_token)
     carol_headers = carol.auth_headers(carol_token)
+    alice.set_access_token(alice_token)
+    bob.set_access_token(bob_token)
+    carol.set_access_token(carol_token)
     carol_password = password
 
-    parsed_cookie = check("auth parse cookie", lambda: alice.api("POST", "/api/auth/parse"))
+    # The SIT endpoint is intentionally plain HTTP while non-local profiles
+    # issue Secure cookies. Send the cookie explicitly to exercise the server
+    # contract without weakening the runtime cookie policy for the test.
+    parsed_cookie = check(
+        "auth parse cookie",
+        lambda: alice.api(
+            "POST",
+            "/api/auth/parse",
+            headers={"Cookie": f"{ACCESS_COOKIE_NAME}={alice_token}"},
+        ),
+    )
     if parsed_cookie.get("userId") != str(alice_id):
         raise TestFailure(f"auth parse userId must be exact string: {parsed_cookie}")
-    refreshed = check("auth refresh", lambda: alice.api("POST", "/api/auth/refresh"))
-    refreshed_token = alice.cookie_value(ACCESS_COOKIE_NAME)
-    if refreshed_token is None:
-        refreshed_token = refreshed.get("accessToken")
+    alice_refresh_token = alice_login.get("refreshToken")
+    if not alice_refresh_token:
+        raise TestFailure("login did not return a native refresh token")
+    refreshed = check(
+        "auth refresh",
+        lambda: alice.api(
+            "POST",
+            "/api/auth/refresh",
+            json_body={"refreshToken": alice_refresh_token},
+        ),
+    )
+    refreshed_token = refreshed.get("accessToken") or alice.cookie_value(
+        ACCESS_COOKIE_NAME
+    )
     if not refreshed_token:
-        raise TestFailure("auth refresh did not return an access token cookie")
+        raise TestFailure("auth refresh did not return an access token")
     alice_token = refreshed_token
     alice_headers = alice.auth_headers(alice_token)
+    alice.set_access_token(alice_token)
 
     body_token = alice_token.encode("utf-8")
     check(
