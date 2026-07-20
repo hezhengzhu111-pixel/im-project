@@ -10,6 +10,7 @@ import shutil
 import socket
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR / "common"))
@@ -272,7 +273,14 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
         if "127.0.0.1:3306" not in db_url and "localhost:3306" not in db_url
         else f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db",
     )
-    redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
+    encoded_redis_password = quote(redis_password, safe="")
+    redis_url = f"redis://default:{encoded_redis_password}@127.0.0.1:{redis_port}/0"
+    private_hot_container_url = (
+        f"redis://default:{encoded_redis_password}@im-redis-private-hot:6379/0"
+    )
+    group_hot_container_url = (
+        f"redis://default:{encoded_redis_password}@im-redis-group-hot:6379/0"
+    )
     return {
         "IM_DEPLOY_PROFILE": "sit",
         "COMPOSE_PROJECT_NAME": project_name,
@@ -298,9 +306,12 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
         "IM_CACHE_REDIS_URL": redis_url,
         "IM_HOT_REDIS_URL": redis_url,
         "IM_PRIVATE_HOT_REDIS_URL": redis_url,
-        "IM_PRIVATE_HOT_REDIS_URLS": redis_url,
+        # These plural URLs are substituted directly into the Compose service
+        # environment. They must therefore use Docker DNS, not the host ports
+        # consumed by the SIT scripts running on Windows.
+        "IM_PRIVATE_HOT_REDIS_URLS": private_hot_container_url,
         "IM_GROUP_HOT_REDIS_URL": redis_url,
-        "IM_GROUP_HOT_REDIS_URLS": redis_url,
+        "IM_GROUP_HOT_REDIS_URLS": group_hot_container_url,
         "IM_PRIVATE_EVENT_REDIS_URL": redis_url,
         "IM_GROUP_EVENT_REDIS_URL": redis_url,
         "IM_ROUTE_REDIS_URL": redis_url,

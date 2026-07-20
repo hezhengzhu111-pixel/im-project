@@ -35,6 +35,10 @@ class GatePortIsolationTests(unittest.TestCase):
             env["IM_MYSQL_CONTAINER"],
             f"{env['COMPOSE_PROJECT_NAME']}-im-mysql-1",
         )
+        self.assertIn("@im-redis-private-hot:6379/0", env["IM_PRIVATE_HOT_REDIS_URLS"])
+        self.assertIn("@im-redis-group-hot:6379/0", env["IM_GROUP_HOT_REDIS_URLS"])
+        self.assertNotIn("127.0.0.1", env["IM_PRIVATE_HOT_REDIS_URLS"])
+        self.assertNotIn("127.0.0.1", env["IM_GROUP_HOT_REDIS_URLS"])
         exposed_ports = [
             env[name]
             for name in (
