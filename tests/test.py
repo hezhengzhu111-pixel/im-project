@@ -34,12 +34,6 @@ def _ensure_flutter_core_generated(env: dict[str, str]) -> None:
     generate_flutter_core_code(FLUTTER_WORK_DIR / "packages" / "core", env=env)
 
 
-def _get_runtime_context():
-    """Get runtime context from deployment system."""
-    from deploy_system.context import get_context
-    return get_context()
-
-
 PYTHON = sys.executable
 TEST_REPORT_DIR = ROOT / "build" / "reports" / "test"
 DOMAINS_DIR = TESTS_DIR / "domains"
@@ -243,6 +237,32 @@ def deploy_console_steps() -> list[StepResult]:
     ]
 
 
+def backend_sit_steps(ctx) -> list[StepResult]:
+    """Run the complete backend API simulation against an existing SIT stack."""
+    env = os.environ.copy()
+    env["IM_API_BASE"] = ctx.api_base
+    env["IM_MYSQL_CONTAINER"] = f"{ctx.project_name}-im-mysql-1"
+    env["IM_REDIS_CONTAINER"] = f"{ctx.project_name}-im-redis-1"
+    return [
+        run_step(
+            "Backend full API SIT",
+            [
+                PYTHON,
+                str(TESTS_DIR / "sit" / "sit_backend_api.py"),
+                "--api-base",
+                ctx.api_base,
+                "--mysql-container",
+                env["IM_MYSQL_CONTAINER"],
+                "--redis-container",
+                env["IM_REDIS_CONTAINER"],
+            ],
+            cwd=ROOT,
+            timeout=1800,
+            env=env,
+        )
+    ]
+
+
 def domain_steps(command: str, args: argparse.Namespace) -> list[StepResult]:
     """Run a domain-specific test runner."""
     runner = doMAIN_RUNNERS.get(command)
@@ -333,7 +353,8 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
         return results
 
     if args.command == "sit":
-        return [
+        sit_ctx = _get_runtime_context("sit")
+        results = [
             run_step(
                 "P1 SIT gate",
                 [PYTHON, str(TESTS_DIR / "sit" / "p1_sit_gate.py")],
@@ -341,6 +362,12 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
                 timeout=7200,
             )
         ]
+        if results[-1].status != "FAIL" or args.continue_on_error:
+            results.extend(backend_sit_steps(sit_ctx))
+        return results
+
+    if args.command == "backend-sit":
+        return backend_sit_steps(_get_runtime_context(args.profile))
 
     if args.command == "release":
         # Full + SIT + GO/NO-GO report
@@ -463,11 +490,11 @@ def all_domain_steps(args: argparse.Namespace) -> list[StepResult]:
     return results
 
 
-def _get_runtime_context():
+def _get_runtime_context(profile: str = "local"):
     """Get runtime context from deployment system."""
     sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
     from deploy_system.context import get_context
-    return get_context()
+    return get_context(profile)
 
 
 def parse_args() -> argparse.Namespace:
@@ -479,7 +506,7 @@ def parse_args() -> argparse.Namespace:
             "pr-fast", "main-full", "gray-release", "gray-signoff",  # Legacy
             "rust", "flutter", "coverage", "manifest",
             "e2ee-rust", "rust-bridge", "spring-ai",
-            "deploy-console",
+            "deploy-console", "backend-sit",
             "auth", "user", "message", "message-private", "message-group",
             "social", "moments", "file", "push", "e2ee", "websocket",
             "domains",

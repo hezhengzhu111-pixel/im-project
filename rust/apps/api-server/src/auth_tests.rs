@@ -236,11 +236,20 @@ mod tests {
     #[test]
     fn parse_token_with_valid_secret_succeeds() -> anyhow::Result<()> {
         let secret = "a-valid-secret-that-is-exactly-sixty-four-bytes-long-for-testing-ok!!!";
+        let before_issue_ms = im_common::time::now_ms();
         let token = build_token(secret, 3_600_000, 1, "user", "access", "jti1", false)?;
+        let after_issue_ms = im_common::time::now_ms();
         let result = parse_token(Some(&format!("Bearer {token}")), secret, false);
         assert!(result.valid, "parse should succeed");
         assert_eq!(result.user_id, Some(1));
         assert_eq!(result.username.as_deref(), Some("user"));
+        let issued_at_ms = result
+            .issued_at_epoch_ms
+            .ok_or_else(|| anyhow::anyhow!("issued_at_epoch_ms missing"))?;
+        assert!(
+            (before_issue_ms..=after_issue_ms).contains(&issued_at_ms),
+            "issued_at_epoch_ms must preserve millisecond precision"
+        );
         Ok(())
     }
 

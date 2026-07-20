@@ -458,6 +458,7 @@ pub(crate) fn build_token(
         jti: jti.to_string(),
         sub: username.to_string(),
         iat: now_ms / 1000,
+        issued_at_ms: Some(now_ms),
         exp: (now_ms + expiration_ms) / 1000,
         remember_me,
     };
@@ -500,7 +501,7 @@ pub(crate) fn parse_token(
                 username: Some(claims.username),
                 token_type: Some(claims.typ),
                 jti: Some(claims.jti),
-                issued_at_epoch_ms: Some(claims.iat * 1000),
+                issued_at_epoch_ms: Some(claims.issued_at_ms.unwrap_or(claims.iat * 1000)),
                 expires_at_epoch_ms: Some(claims.exp * 1000),
                 permissions: None,
                 remember_me: claims.remember_me,

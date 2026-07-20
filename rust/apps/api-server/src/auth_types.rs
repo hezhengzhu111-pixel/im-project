@@ -261,6 +261,8 @@ pub(crate) struct Claims {
     pub(crate) jti: String,
     pub(crate) sub: String,
     pub(crate) iat: i64,
+    #[serde(rename = "iatMs", default)]
+    pub(crate) issued_at_ms: Option<i64>,
     pub(crate) exp: i64,
     /// Whether the token was issued with rememberMe=true.
     /// Used to preserve long-lived refresh across token rotation.
