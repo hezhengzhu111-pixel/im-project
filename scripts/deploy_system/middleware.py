@@ -1,16 +1,130 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
+
 from deploy_utils import (
     ONE_SHOT_SERVICES,
     DeploymentConfig,
+    command_failure_details,
     docker_network_exists,
     ensure_docker_network_exists,
+    fatal,
     middleware_services,
     print_service_statuses,
+    resolve_executable,
+    run_command,
     service_status,
     validate_compose_services,
 )
 from .core import compose_up, stop_services, wait_parallel
+
+
+DEPLOY_CONSOLE_PROJECT = "im-deploy-console"
+
+
+@dataclass(frozen=True)
+class _ContainerRecord:
+    container_id: str
+    name: str
+    image: str
+    project: str
+    service: str
+    config_files: str
+
+
+def _parse_container_records(output: str) -> list[_ContainerRecord]:
+    records: list[_ContainerRecord] = []
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 6 or not fields[0].strip():
+            continue
+        records.append(_ContainerRecord(*(field.strip() for field in fields)))
+    return records
+
+
+def _belongs_to_workspace(record: _ContainerRecord, workspace: Path) -> bool:
+    workspace_prefix = str(workspace.resolve()).rstrip("\\/").casefold()
+    config_files = record.config_files.replace("/", "\\").casefold()
+    workspace_prefix = workspace_prefix.replace("/", "\\")
+    return any(
+        item.strip().strip('"').startswith(workspace_prefix + "\\")
+        for item in config_files.split(",")
+    )
+
+
+def _is_redis_container(record: _ContainerRecord) -> bool:
+    image = record.image.casefold().split("@", 1)[0]
+    image_name = image.rsplit("/", 1)[-1].split(":", 1)[0]
+    return "redis" in record.service.casefold() or image_name == "redis"
+
+
+def _local_rebuild_cleanup_groups(
+    records: list[_ContainerRecord], workspace: Path
+) -> tuple[list[_ContainerRecord], list[_ContainerRecord]]:
+    managed = [
+        record
+        for record in records
+        if record.project != DEPLOY_CONSOLE_PROJECT
+        and record.service != "deploy-console"
+        and _belongs_to_workspace(record, workspace)
+    ]
+    redis = [record for record in managed if _is_redis_container(record)]
+    redis_ids = {record.container_id for record in redis}
+    remaining = [record for record in managed if record.container_id not in redis_ids]
+    return redis, remaining
+
+
+def cleanup_forced_local_rebuild(config: DeploymentConfig) -> None:
+    """Remove workspace containers in a deterministic order while preserving the console."""
+    docker_cmd = resolve_executable("Docker", ["docker"])
+    format_template = (
+        '{{.ID}}\t{{.Names}}\t{{.Image}}\t'
+        '{{.Label "com.docker.compose.project"}}\t'
+        '{{.Label "com.docker.compose.service"}}\t'
+        '{{.Label "com.docker.compose.project.config_files"}}'
+    )
+    result = run_command(
+        [docker_cmd, "ps", "-a", "--format", format_template],
+        cwd=config.project_dir,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        fatal(
+            "Unable to enumerate Docker containers before local rebuild."
+            + command_failure_details(result)
+        )
+
+    redis, remaining = _local_rebuild_cleanup_groups(
+        _parse_container_records(result.stdout), config.project_dir
+    )
+
+    def remove_group(label: str, records: list[_ContainerRecord]) -> None:
+        if not records:
+            print(f"[{label}] no matching containers")
+            return
+        names = ", ".join(record.name for record in records)
+        print(f"[{label}] removing: {names}")
+        removal = run_command(
+            [docker_cmd, "rm", "-f", *(record.container_id for record in records)],
+            cwd=config.project_dir,
+            capture_output=True,
+            check=False,
+        )
+        if removal.returncode != 0:
+            fatal(
+                f"Failed to remove containers during {label}."
+                + command_failure_details(removal)
+            )
+        print(f"[{label}] removed {len(records)} container(s)")
+
+    # Redis goes first because stale Redis instances are the most common source
+    # of 6379/638x collisions. The control plane is explicitly excluded above.
+    remove_group("LOCAL-REBUILD REDIS", redis)
+    # Other stacks from this workspace expose the same MySQL and application
+    # ports. Remove them after Redis so the new LOCAL stack can bind atomically.
+    remove_group("LOCAL-REBUILD RUNTIME", remaining)
 
 
 def middleware_status(config: DeploymentConfig) -> list[str]:

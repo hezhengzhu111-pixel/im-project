@@ -17,7 +17,12 @@ from .context import RuntimeContext, create_context
 from .core import ensure_runtime, load_runtime
 from .database import check_database, ensure_database, migrate_database, reset_database
 from .diagnostics import diagnose
-from .middleware import down_middleware, middleware_status, up_middleware
+from .middleware import (
+    cleanup_forced_local_rebuild,
+    down_middleware,
+    middleware_status,
+    up_middleware,
+)
 from .packaging import package_android, package_desktop
 from .profile import activate_profile_environment, get_available_profiles, load_profile
 from .releases import deploy_release, prepare_release, release_history, rollback_release
@@ -601,7 +606,12 @@ def _cmd_dev(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False,
         print(f"  Include AI: {include_ai}")
         print(f"  Auto DB init: {ctx.auto_init_db}")
         print(f"  Auto migrate: {ctx.auto_migrate}")
+        print(f"  Cleanup non-console workspace containers: {rebuild}")
         return
+
+    if rebuild:
+        print("[DEV] Cleaning containers for forced LOCAL rebuild...")
+        cleanup_forced_local_rebuild(ctx.config)
 
     # Step 1: Start middleware
     print("[DEV] Starting middleware...")
