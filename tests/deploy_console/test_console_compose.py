@@ -27,6 +27,21 @@ class ConsoleComposeTests(unittest.TestCase):
         self.assertIn('id="tokenInput"', markup)
         self.assertIn('type="password"', markup)
 
+    def test_console_uses_four_page_workbench_and_selective_rebuild(self) -> None:
+        script = (ROOT / "deploy" / "console" / "static" / "app.js").read_text(
+            encoding="utf-8"
+        )
+        markup = (ROOT / "deploy" / "console" / "static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        for view in ("overview", "deploy", "delivery", "operations"):
+            self.assertIn(f'data-view="{view}"', markup)
+            self.assertIn(f'id="view-{view}"', markup)
+        self.assertIn('id="rebuildServiceGrid"', markup)
+        self.assertIn('id="rebuildPlanButton"', markup)
+        self.assertIn("rebuildServices", script)
+        self.assertIn("RESET LOCAL DATABASE", script)
+
     def test_rendered_compose_has_no_source_or_docker_socket_mount(self) -> None:
         docker = shutil.which("docker")
         self.assertIsNotNone(docker, "Docker is required for the deploy-console gate")

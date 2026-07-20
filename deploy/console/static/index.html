@@ -4,208 +4,212 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
-    <title>IM Deploy Console</title>
+    <title>IM 部署控制台</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="ambient ambient-one"></div>
-    <div class="ambient ambient-two"></div>
-    <div class="app-shell">
-      <header class="topbar">
-        <a class="brand" href="/" aria-label="IM Deploy Console 首页">
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="主导航">
+        <a class="brand" href="/" aria-label="IM 部署控制台首页">
           <span class="brand-mark">IM</span>
-          <span>
-            <strong>Deploy Console</strong>
-            <small>本地交付控制平面</small>
-          </span>
+          <span><strong>Deploy Console</strong><small>本地交付工作台</small></span>
         </a>
-        <div class="topbar-actions">
-          <div id="dockerState" class="status-pill waiting">
-            <span class="status-dot"></span>
-            <span>正在连接 Docker</span>
-          </div>
-          <button id="refreshButton" class="icon-button" type="button" title="刷新状态" aria-label="刷新状态">↻</button>
+        <nav class="main-nav">
+          <button type="button" data-view="overview" class="active"><span>概览</span><small>健康与任务</small></button>
+          <button type="button" data-view="deploy"><span>部署</span><small>启动与重建</small></button>
+          <button type="button" data-view="delivery"><span>交付</span><small>构建与产物</small></button>
+          <button type="button" data-view="operations"><span>运维</span><small>日志与发布</small></button>
+        </nav>
+        <div class="sidebar-note">
+          <span class="security-dot"></span>
+          <div><strong>仅限本机</strong><small>127.0.0.1 · 宿主白名单代理</small></div>
         </div>
-      </header>
+      </aside>
 
-      <main>
-        <section class="hero panel">
-          <div class="hero-copy">
-            <p class="eyebrow">CONTROL PLANE / LOCAL ONLY</p>
-            <h1>从检查到交付，<br><span>一次点击完成。</span></h1>
-            <p>所有操作均调用项目统一入口 <code>scripts/imctl.py</code>，串行执行、实时留痕，并遵循 profile 隔离与源码只读约束。</p>
+      <div class="app-main">
+        <header class="command-bar">
+          <div class="page-title"><h1 id="pageTitle">环境概览</h1><p id="pageSubtitle">查看健康状态与最近任务</p></div>
+          <div class="command-actions">
+            <label class="select-field"><span>环境</span><select id="profileSelect"><option value="local">LOCAL</option><option value="sit">SIT</option><option value="prod">PROD</option></select></label>
+            <label class="select-field config-field"><span>配置</span><select id="envFileSelect"><option value="">默认配置</option></select></label>
+            <div id="dockerState" class="status-pill waiting"><span class="status-dot"></span><span>连接 Docker</span></div>
+            <button id="taskToggle" class="header-button" type="button"><span>当前任务</span><strong id="taskBadge">空闲</strong></button>
+            <button id="refreshButton" class="icon-button" type="button" title="刷新" aria-label="刷新">↻</button>
           </div>
-          <div class="hero-controls">
-            <label class="field-label" for="profileSelect">目标环境</label>
-            <div class="segmented" id="profileTabs" role="tablist" aria-label="目标环境">
-              <button type="button" data-profile="local">LOCAL</button>
-              <button type="button" data-profile="sit" class="active">SIT</button>
-              <button type="button" data-profile="prod">PROD</button>
-            </div>
-            <select id="profileSelect" class="sr-only" aria-label="目标环境">
-              <option value="local">local</option>
-              <option value="sit" selected>sit</option>
-              <option value="prod">prod</option>
-            </select>
-            <label class="field-label" for="envFileSelect">运行时配置</label>
-            <select id="envFileSelect" class="select-control">
-              <option value="">默认 local.env</option>
-            </select>
-            <div class="option-row">
-              <label><input id="rebuildOption" type="checkbox"><span>强制重建</span></label>
-              <label><input id="noAiOption" type="checkbox"><span>跳过 AI</span></label>
-            </div>
-            <button id="primaryDeploy" class="primary-button" type="button">
-              <span class="button-icon">↗</span>
-              <span>部署 SIT 环境</span>
-            </button>
-          </div>
-        </section>
+        </header>
 
-        <section class="metrics-grid" aria-label="系统概览">
-          <article class="metric-card">
-            <span class="metric-icon cyan">◆</span>
-            <div><small>Docker Engine</small><strong id="dockerVersion">—</strong></div>
-          </article>
-          <article class="metric-card">
-            <span class="metric-icon violet">◫</span>
-            <div><small>当前容器</small><strong id="containerCount">0</strong></div>
-          </article>
-          <article class="metric-card">
-            <span class="metric-icon green">✓</span>
-            <div><small>健康服务</small><strong id="healthyCount">0</strong></div>
-          </article>
-          <article class="metric-card">
-            <span class="metric-icon amber">⌁</span>
-            <div><small>任务队列</small><strong id="queueCount">0</strong></div>
-          </article>
-        </section>
+        <main class="page-container">
+          <section id="view-overview" class="page-view active" data-page="overview">
+            <div class="metrics-grid" aria-label="环境指标">
+              <article class="metric-card"><small>Docker Engine</small><strong id="dockerVersion">—</strong><span>宿主执行环境</span></article>
+              <article class="metric-card"><small>当前容器</small><strong id="containerCount">0</strong><span id="containerSummary">尚未读取</span></article>
+              <article class="metric-card"><small>健康服务</small><strong id="healthyCount">0</strong><span id="healthSummary">等待检查</span></article>
+              <article class="metric-card"><small>任务队列</small><strong id="queueCount">0</strong><span id="queueSummary">没有活动任务</span></article>
+            </div>
 
-        <section class="workspace-grid">
-          <div class="panel action-panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">OPERATIONS</p><h2>操作中心</h2></div>
-              <div class="category-tabs" id="categoryTabs">
-                <button type="button" data-category="all" class="active">全部</button>
-                <button type="button" data-category="lifecycle">生命周期</button>
-                <button type="button" data-category="delivery">交付</button>
-                <button type="button" data-category="database">数据库</button>
-                <button type="button" data-category="remote">远程</button>
+            <section class="panel quick-panel">
+              <div class="section-heading"><div><h2>开始工作</h2><p>最常用的三个入口</p></div></div>
+              <div class="quick-actions">
+                <button type="button" class="quick-action primary" data-open-deploy="deploy"><strong>部署 / 更新</strong><span>启动目标环境的完整服务</span></button>
+                <button type="button" class="quick-action" data-open-deploy="rebuild"><strong>按服务重建</strong><span>仅清理并重建明确选择的 LOCAL 服务</span></button>
+                <button type="button" class="quick-action" data-open-operations="services"><strong>查看实时日志</strong><span>选择服务并持续跟踪输出</span></button>
+                <button type="button" class="quick-action" data-action="backup_create"><strong>创建数据库备份</strong><span>执行受控备份并生成校验记录</span></button>
               </div>
-            </div>
-            <div id="actionGrid" class="action-grid" aria-live="polite"></div>
-          </div>
+            </section>
 
-          <aside class="panel service-panel">
-            <div class="section-heading compact">
-              <div><p class="eyebrow">RUNTIME</p><h2>服务状态</h2></div>
-              <span id="profileBadge" class="profile-badge">SIT</span>
+            <div class="two-column-grid overview-grid">
+              <section class="panel">
+                <div class="section-heading"><div><h2>服务摘要</h2><p id="profileBadge">LOCAL 运行状态</p></div><button class="text-button" type="button" data-open-operations="services">全部服务</button></div>
+                <div class="service-list" data-service-list><div class="empty-state">正在读取容器状态…</div></div>
+              </section>
+              <section class="panel">
+                <div class="section-heading"><div><h2>生产就绪</h2><p>环境、凭据与发布门禁</p></div><span id="readinessState" class="state-badge neutral">检查中</span></div>
+                <div id="readinessList" class="readiness-list"><div class="empty-state">正在检查…</div></div>
+              </section>
             </div>
-            <div id="serviceList" class="service-list">
-              <div class="empty-state">正在读取容器状态…</div>
-            </div>
-          </aside>
-        </section>
 
-        <section class="panel terminal-panel">
-          <div class="terminal-header">
-            <div>
-              <p class="eyebrow">LIVE EXECUTION</p>
-              <h2 id="terminalTitle">任务输出</h2>
-            </div>
-            <div class="terminal-actions">
-              <span id="jobStatus" class="job-status idle">IDLE</span>
-              <button id="cancelJob" class="ghost-button danger-text" type="button" disabled>取消任务</button>
-              <button id="clearLog" class="ghost-button" type="button">清空显示</button>
-            </div>
-          </div>
-          <div class="terminal-body">
-            <ol id="terminalLines" class="terminal-lines" aria-live="polite">
-              <li><span class="line-number">1</span><span class="line-content muted">等待部署任务。所有命令均通过白名单生成，不执行任意 Shell。</span></li>
-            </ol>
-          </div>
-        </section>
+            <section class="panel">
+              <div class="section-heading"><div><h2>最近任务</h2><p id="recentFailure">暂无失败任务</p></div><button class="text-button" type="button" data-open-operations="audit">审计历史</button></div>
+              <div class="table-wrap"><table><thead><tr><th>动作</th><th>环境</th><th>状态</th><th>开始时间</th><th>耗时</th><th></th></tr></thead><tbody id="jobHistory"><tr><td colspan="6" class="empty-cell">暂无任务记录</td></tr></tbody></table></div>
+            </section>
+          </section>
 
-        <section class="delivery-grid">
-          <div class="panel delivery-panel">
-            <div class="section-heading compact">
-              <div><p class="eyebrow">ARTIFACTS / DOWNLOADS</p><h2>交付与下载</h2></div>
-              <button id="refreshDelivery" class="ghost-button" type="button">刷新</button>
-            </div>
-            <div class="delivery-columns">
-              <div><h3>客户端产物</h3><div id="artifactList" class="resource-list"><div class="empty-state">暂无产物</div></div></div>
-              <div><h3>数据库备份</h3><div id="backupList" class="resource-list"><div class="empty-state">暂无备份</div></div></div>
-            </div>
-          </div>
-          <aside class="panel readiness-panel">
-            <div class="section-heading compact">
-              <div><p class="eyebrow">PRODUCTION READINESS</p><h2>生产就绪</h2></div>
-              <span id="readinessState" class="job-status idle">CHECKING</span>
-            </div>
-            <div id="readinessList" class="readiness-list"><div class="empty-state">正在检查…</div></div>
-          </aside>
-        </section>
+          <section id="view-deploy" class="page-view" data-page="deploy">
+            <section class="panel deploy-workbench">
+              <div class="section-heading deploy-heading">
+                <div><h2>部署工作流</h2><p>一次只处理一个明确目标</p></div>
+                <div class="mode-tabs" role="tablist" aria-label="部署模式">
+                  <button type="button" data-deploy-mode="deploy" class="active">启动 / 更新</button>
+                  <button type="button" data-deploy-mode="rebuild">按服务重建</button>
+                </div>
+              </div>
 
-        <section class="delivery-grid lower">
-          <div class="panel delivery-panel">
-            <div class="section-heading compact"><div><p class="eyebrow">QUALITY EVIDENCE</p><h2>测试与发布报告</h2></div></div>
-            <div id="reportList" class="resource-list compact-list"><div class="empty-state">暂无报告</div></div>
-          </div>
-          <aside class="panel readiness-panel">
-            <div class="section-heading compact"><div><p class="eyebrow">IMMUTABLE RELEASES</p><h2>发布记录</h2></div></div>
-            <div id="releaseList" class="resource-list"><div class="empty-state">暂无发布记录</div></div>
-          </aside>
-        </section>
+              <div id="fullDeployPanel" class="workflow-panel active">
+                <div class="workflow-copy"><span class="step-number">01</span><div><h3>完整部署当前环境</h3><p>执行环境预检、中间件启动、数据库迁移、应用构建与健康检查。</p></div></div>
+                <div class="option-grid">
+                  <label class="check-card"><input id="noBuildOption" type="checkbox"><span><strong>跳过镜像构建</strong><small>仅复用已有镜像启动服务</small></span></label>
+                  <label class="check-card"><input id="noAiOption" type="checkbox"><span><strong>跳过 AI 服务</strong><small>不部署 Spring AI 工作节点</small></span></label>
+                </div>
+                <div class="action-row"><button id="primaryDeploy" class="primary-button" type="button">部署 LOCAL 环境</button><button class="secondary-button" type="button" data-action="doctor">运行环境检查</button></div>
+              </div>
 
-        <section class="panel history-panel">
-          <div class="section-heading compact">
-            <div><p class="eyebrow">AUDIT TRAIL</p><h2>最近任务</h2></div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>动作</th><th>环境</th><th>状态</th><th>开始时间</th><th>耗时</th><th></th></tr></thead>
-              <tbody id="jobHistory"><tr><td colspan="6" class="empty-cell">暂无任务记录</td></tr></tbody>
-            </table>
-          </div>
-        </section>
-      </main>
+              <div id="selectiveRebuildPanel" class="workflow-panel">
+                <div id="rebuildAvailability" class="notice info">仅 LOCAL 支持按服务重建；默认不选择任何服务。</div>
+                <div class="workflow-copy"><span class="step-number">01</span><div><h3>选择需要重建的服务</h3><p>未选中的服务和依赖不会被清理。依赖缺失或不健康时将阻止执行。</p></div></div>
+                <div id="rebuildServiceGrid" class="rebuild-service-grid"><div class="empty-state">正在读取服务清单…</div></div>
+                <div id="databaseDanger" class="notice danger hidden"><strong>数据库完全重置</strong><span>选择 MySQL 后将删除业务库，重新导入 init_all.sql、全部迁移 SQL 并重建最小权限账户。</span></div>
+                <div class="selection-footer"><div><strong id="selectionCount">未选择服务</strong><span id="selectionHint">请选择需要清理和重建的服务</span></div><button id="rebuildPlanButton" class="primary-button" type="button" disabled>生成执行计划</button></div>
+              </div>
+            </section>
 
-      <footer>
-        <span>IM Deploy Console · Windows 宿主白名单代理</span>
-        <span>仅监听 127.0.0.1 · 容器无源码/Docker Socket · 操作留痕</span>
-      </footer>
+            <section class="panel lifecycle-strip">
+              <div><h2>环境生命周期</h2><p>对当前环境执行完整重启或停止。</p></div>
+              <div class="action-row"><button class="secondary-button" type="button" data-action="restart">重启环境</button><button class="danger-button" type="button" data-action="stop">停止环境</button></div>
+            </section>
+          </section>
+
+          <section id="view-delivery" class="page-view" data-page="delivery">
+            <section class="panel">
+              <div class="section-heading"><div><h2>构建与门禁</h2><p>生成可追溯的发布证据与客户端安装包</p></div></div>
+              <div class="delivery-actions">
+                <button type="button" data-action="build"><strong>构建服务镜像</strong><span>构建后端、Web 与 AI 组件</span></button>
+                <button type="button" data-action="test"><strong>运行质量门禁</strong><span>选择测试套件并生成报告</span></button>
+                <button type="button" data-action="package_android"><strong>打包 Android</strong><span>生成已签名通用 APK</span></button>
+                <button type="button" data-action="package_desktop"><strong>打包 Windows</strong><span>生成并签名 EXE 安装器</span></button>
+              </div>
+            </section>
+            <div class="two-column-grid">
+              <section class="panel"><div class="section-heading"><div><h2>客户端产物</h2><p>版本、校验和与签名状态</p></div><button id="refreshDelivery" class="text-button" type="button">刷新</button></div><div id="artifactList" class="resource-list"><div class="empty-state">暂无产物</div></div></section>
+              <section class="panel"><div class="section-heading"><div><h2>质量报告</h2><p>门禁、覆盖率与发布结论</p></div></div><div id="reportList" class="resource-list"><div class="empty-state">暂无报告</div></div></section>
+            </div>
+          </section>
+
+          <section id="view-operations" class="page-view" data-page="operations">
+            <section class="panel operations-shell">
+              <div class="operation-tabs" role="tablist" aria-label="运维功能">
+                <button type="button" data-operations-tab="services" class="active">服务与日志</button>
+                <button type="button" data-operations-tab="database">数据库与备份</button>
+                <button type="button" data-operations-tab="release">发布与远程</button>
+                <button type="button" data-operations-tab="audit">审计历史</button>
+              </div>
+
+              <div id="op-services" class="operation-panel active" data-operation-panel="services">
+                <div class="section-heading"><div><h2>服务与实时日志</h2><p>查看深度健康状态、资源与最近输出</p></div><div class="action-row"><button class="secondary-button" type="button" data-action="logs">打开服务日志</button><button class="secondary-button" type="button" data-action="status">刷新状态</button><button class="secondary-button" type="button" data-action="diagnose">诊断环境</button></div></div>
+                <div class="service-list detailed" data-service-list><div class="empty-state">正在读取容器状态…</div></div>
+              </div>
+
+              <div id="op-database" class="operation-panel" data-operation-panel="database">
+                <div class="section-heading"><div><h2>数据库与备份</h2><p>危险操作均要求明确确认</p></div></div>
+                <div class="operation-actions">
+                  <button type="button" data-action="db_check"><strong>数据库检查</strong><span>验证连接、结构与运行账户</span></button>
+                  <button type="button" data-action="db_migrate"><strong>执行迁移</strong><span>应用尚未执行的迁移 SQL</span></button>
+                  <button type="button" data-action="db_reset" class="destructive"><strong>完全重置</strong><span>删除并重建当前环境业务库</span></button>
+                  <button type="button" data-action="backup_create"><strong>创建备份</strong><span>备份并生成完整性校验</span></button>
+                  <button type="button" data-action="backup_verify"><strong>验证备份</strong><span>检查密钥与备份文件完整性</span></button>
+                  <button type="button" data-action="backup_restore"><strong>恢复备份</strong><span>受控恢复并执行健康检查</span></button>
+                  <button type="button" data-action="clean" class="destructive"><strong>清理运行数据</strong><span>按范围清理缓存与运行时文件</span></button>
+                </div>
+                <div class="subsection"><h3>已有备份</h3><div id="backupList" class="resource-list"><div class="empty-state">暂无备份</div></div></div>
+              </div>
+
+              <div id="op-release" class="operation-panel" data-operation-panel="release">
+                <div class="section-heading"><div><h2>发布与远程</h2><p>生产发布受门禁、指纹和命令白名单保护</p></div></div>
+                <div class="operation-actions">
+                  <button type="button" data-action="release_prepare"><strong>准备发布</strong><span>绑定 commit、门禁与产物清单</span></button>
+                  <button type="button" data-action="release_deploy"><strong>生产部署</strong><span>部署不可变镜像</span></button>
+                  <button type="button" data-action="release_rollback"><strong>应用回滚</strong><span>回滚到指定发布记录</span></button>
+                  <button type="button" data-action="remote_check"><strong>远程检查</strong><span>验证 SSH、主机指纹与依赖</span></button>
+                  <button type="button" data-action="remote_deploy"><strong>远程部署</strong><span>发布到已登记 Linux 主机</span></button>
+                  <button type="button" data-action="remote_status"><strong>远程状态</strong><span>读取生产服务状态</span></button>
+                  <button type="button" data-action="remote_logs"><strong>远程日志</strong><span>读取白名单服务日志</span></button>
+                  <button type="button" data-action="remote_rollback"><strong>远程回滚</strong><span>回滚远端不可变版本</span></button>
+                </div>
+                <div class="subsection"><h3>发布记录</h3><div id="releaseList" class="resource-list"><div class="empty-state">暂无发布记录</div></div></div>
+              </div>
+
+              <div id="op-audit" class="operation-panel" data-operation-panel="audit">
+                <div class="section-heading"><div><h2>审计历史</h2><p>操作人、原因、命令阶段与最终结果</p></div></div>
+                <div class="table-wrap"><table><thead><tr><th>动作</th><th>环境</th><th>状态</th><th>开始时间</th><th>耗时</th><th></th></tr></thead><tbody id="auditHistory"><tr><td colspan="6" class="empty-cell">暂无任务记录</td></tr></tbody></table></div>
+              </div>
+            </section>
+          </section>
+        </main>
+      </div>
     </div>
+
+    <aside id="taskDrawer" class="task-drawer" aria-label="当前任务">
+      <div class="drawer-header"><div><small>当前任务</small><h2 id="terminalTitle">任务输出</h2></div><button id="closeDrawer" class="icon-button" type="button" aria-label="关闭">×</button></div>
+      <div class="task-progress"><span id="jobPhase">等待任务</span><strong id="jobProgress">0%</strong><div><i id="jobProgressBar"></i></div></div>
+      <div class="drawer-toolbar"><span id="jobStatus" class="state-badge neutral">IDLE</span><div><button id="cancelJob" class="text-button danger-text" type="button" disabled>取消任务</button><button id="clearLog" class="text-button" type="button">清空</button></div></div>
+      <div class="terminal-body"><ol id="terminalLines" class="terminal-lines" aria-live="polite"><li><span class="line-number">1</span><span class="line-content muted">等待任务。所有命令均由白名单生成。</span></li></ol></div>
+    </aside>
+    <button id="drawerBackdrop" class="drawer-backdrop" type="button" aria-label="关闭任务抽屉"></button>
 
     <dialog id="actionDialog" class="modal">
       <form method="dialog" id="actionForm">
-        <div class="modal-icon" id="modalIcon">◆</div>
-        <p class="eyebrow" id="modalEyebrow">CONFIGURE ACTION</p>
-        <h2 id="modalTitle">运行操作</h2>
-        <p id="modalDescription" class="modal-description"></p>
+        <p class="dialog-kicker" id="modalEyebrow">确认操作</p><h2 id="modalTitle">运行操作</h2><p id="modalDescription" class="modal-description"></p>
         <div id="dynamicFields" class="dynamic-fields"></div>
-        <div id="confirmationBlock" class="confirmation-block hidden">
-          <label for="confirmationInput">请输入 <code id="confirmationPhrase"></code> 以确认</label>
-          <input id="confirmationInput" type="text" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="modal-buttons">
-          <button class="secondary-button" value="cancel" type="submit">取消</button>
-          <button id="confirmAction" class="primary-button small" value="default" type="submit">开始执行</button>
-        </div>
+        <div id="confirmationBlock" class="confirmation-block hidden"><label for="confirmationInput">请输入 <code id="confirmationPhrase"></code> 确认</label><input id="confirmationInput" type="text" autocomplete="off" spellcheck="false"></div>
+        <div class="modal-buttons"><button class="secondary-button" value="cancel" type="submit">取消</button><button id="confirmAction" class="primary-button small" value="default" type="submit">开始执行</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="rebuildDialog" class="modal wide-modal">
+      <form method="dialog" id="rebuildForm">
+        <p class="dialog-kicker">按服务重建 · LOCAL</p><h2>确认执行计划</h2><p class="modal-description">只有下列明确选择的服务会被清理和重建。</p>
+        <div class="plan-grid"><section><h3>清理并重建</h3><div id="rebuildSelectedPlan" class="plan-list"></div></section><section><h3>保持不变</h3><div id="rebuildUntouchedPlan" class="plan-list muted-list"></div></section></div>
+        <section class="execution-order"><h3>执行顺序</h3><ol id="rebuildPhases"></ol></section>
+        <div id="rebuildDependencyError" class="notice danger hidden"></div>
+        <div id="rebuildConfirmationBlock" class="confirmation-block hidden"><label for="rebuildConfirmationInput">此操作会永久删除 LOCAL 业务数据。请输入 <code>RESET LOCAL DATABASE</code></label><input id="rebuildConfirmationInput" type="text" autocomplete="off" spellcheck="false"></div>
+        <div class="modal-buttons"><button class="secondary-button" value="cancel" type="submit">返回修改</button><button id="confirmRebuild" class="primary-button small" value="default" type="submit">确认并开始</button></div>
       </form>
     </dialog>
 
     <dialog id="tokenDialog" class="modal token-modal" aria-labelledby="tokenTitle">
       <form id="tokenForm">
-        <div class="modal-icon">⌁</div>
-        <p class="eyebrow">LOCAL AUTHENTICATION</p>
-        <h2 id="tokenTitle">连接部署控制台</h2>
-        <p class="modal-description">请输入 <code>imctl console up</code> 生成的访问令牌。令牌仅保存在当前浏览器会话中。</p>
-        <label class="token-label" for="tokenInput">访问令牌</label>
-        <input id="tokenInput" class="token-input" type="password" autocomplete="off" spellcheck="false" required minlength="32" aria-describedby="tokenError">
-        <p id="tokenError" class="token-error" role="alert"></p>
-        <div class="modal-buttons">
-          <button class="primary-button small" type="submit">验证并连接</button>
-        </div>
+        <p class="dialog-kicker">本地身份验证</p><h2 id="tokenTitle">连接部署控制台</h2><p class="modal-description">输入 <code>imctl console up</code> 生成的访问令牌。令牌仅保存在当前浏览器会话。</p>
+        <label class="token-label" for="tokenInput">访问令牌</label><input id="tokenInput" class="token-input" type="password" autocomplete="off" spellcheck="false" required minlength="32" aria-describedby="tokenError"><p id="tokenError" class="token-error" role="alert"></p>
+        <div class="modal-buttons"><button class="primary-button small" type="submit">验证并连接</button></div>
       </form>
     </dialog>
 

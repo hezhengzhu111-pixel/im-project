@@ -32,6 +32,8 @@ Token 文件位于 `build/runtime/secrets/`，由启动命令创建，不应复�
 
 ## 能力
 
+- 概览、部署、交付、运维四页任务工作台；当前任务以全局抽屉展示，切页不丢失日志和进度。
+- LOCAL 按服务定向重建，默认不选择任何服务，只清理和重建显式选中的 Compose 服务。
 - local、SIT、prod profile 部署、停止、状态、服务重启和深度健康检查。
 - 服务实时日志、CPU/内存指标、重启次数和镜像 digest。
 - 完整构建、fast/full/SIT/release 门禁与 GO/NO-GO 报告。
@@ -41,6 +43,17 @@ Token 文件位于 `build/runtime/secrets/`，由启动命令创建，不应复�
 - 固定主机指纹、专用非 root 用户和命令白名单约束的单台 Linux 远程发布。
 - 串行队列、超时、取消、进程树终止、SSE 断线续传及重启后的历史日志回放。
 - 报告、产物、备份、发布和 7 天资源指标中心。
+
+LOCAL 定向重建也可以通过 CLI 执行，服务必须显式给出；选择 MySQL 时还必须提供全局
+`--yes`，并会删除业务库、导入 `init_all.sql`、重放全部迁移并重建最小权限账户：
+
+```bash
+python scripts/imctl.py --profile local dev --rebuild --services im-frontend
+python scripts/imctl.py --profile local --yes dev --rebuild --services im-mysql im-api-server
+```
+
+未选择的依赖不会被隐式重建；依赖缺失或不健康时，命令会在清理前失败并提示需要补选
+的服务。`all` 仅作为 CLI 的显式服务组使用。SIT 和 PROD 不开放定向重建。
 
 ## 安全边界
 

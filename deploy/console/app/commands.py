@@ -20,6 +20,97 @@ APP_SERVICES = (
     "im-admin-server",
     "im-spring-ai",
 )
+REBUILD_SERVICES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "im-mysql",
+        "label": "MySQL 数据库",
+        "group": "infrastructure",
+        "profiles": ["local"],
+        "dependsOn": [],
+        "destructive": True,
+        "port": 3306,
+    },
+    {
+        "id": "im-redis",
+        "label": "主 Redis",
+        "group": "infrastructure",
+        "profiles": ["local"],
+        "dependsOn": [],
+        "destructive": False,
+        "port": 6379,
+    },
+    {
+        "id": "im-redis-private-hot",
+        "label": "私聊热 Redis",
+        "group": "infrastructure",
+        "profiles": ["local"],
+        "dependsOn": [],
+        "destructive": False,
+        "port": 6384,
+    },
+    {
+        "id": "im-redis-group-hot",
+        "label": "群聊热 Redis",
+        "group": "infrastructure",
+        "profiles": ["local"],
+        "dependsOn": [],
+        "destructive": False,
+        "port": 6383,
+    },
+    {
+        "id": "im-files-init",
+        "label": "文件目录初始化",
+        "group": "infrastructure",
+        "profiles": ["local"],
+        "dependsOn": [],
+        "destructive": False,
+        "port": None,
+    },
+    {
+        "id": "im-server",
+        "label": "IM Server",
+        "group": "application",
+        "profiles": ["local"],
+        "dependsOn": ["im-redis"],
+        "destructive": False,
+        "port": 8083,
+    },
+    {
+        "id": "im-api-server",
+        "label": "API Server",
+        "group": "application",
+        "profiles": ["local"],
+        "dependsOn": [
+            "im-mysql",
+            "im-redis",
+            "im-redis-private-hot",
+            "im-redis-group-hot",
+            "im-files-init",
+            "im-server",
+        ],
+        "destructive": False,
+        "port": 8082,
+    },
+    {
+        "id": "im-frontend",
+        "label": "Web 前端",
+        "group": "application",
+        "profiles": ["local"],
+        "dependsOn": ["im-api-server"],
+        "destructive": False,
+        "port": 8080,
+    },
+    {
+        "id": "im-admin-server",
+        "label": "Admin Server",
+        "group": "application",
+        "profiles": ["local"],
+        "dependsOn": ["im-mysql", "im-redis", "im-api-server"],
+        "destructive": False,
+        "port": 9090,
+    },
+)
+REBUILD_SERVICE_IDS = tuple(service["id"] for service in REBUILD_SERVICES)
 LOG_SERVICES = (
     *APP_SERVICES,
     "im-mysql",
@@ -62,7 +153,7 @@ ACTION_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "按 local、SIT 或 prod 场景执行完整部署。",
         "category": "lifecycle",
         "icon": "rocket",
-        "options": ("rebuild", "no_ai", "no_build"),
+        "options": ("rebuild", "services", "no_ai", "no_build"),
     },
     {
         "id": "restart",
@@ -274,6 +365,7 @@ def public_catalog() -> dict[str, Any]:
     return {
         "profiles": list(PROFILES),
         "services": list(APP_SERVICES),
+        "rebuildServices": [dict(service) for service in REBUILD_SERVICES],
         "logServices": list(LOG_SERVICES),
         "testLevels": list(TEST_LEVELS),
         "cleanTargets": list(CLEAN_TARGETS),
@@ -284,6 +376,13 @@ def public_catalog() -> dict[str, Any]:
 def required_confirmation(action: str, profile: str, options: dict[str, Any]) -> str | None:
     if action == "deploy" and profile == "prod":
         return "DEPLOY PROD"
+    if (
+        action == "deploy"
+        and profile == "local"
+        and _boolean(options, "rebuild")
+        and "im-mysql" in _service_list(options.get("services"), REBUILD_SERVICE_IDS)
+    ):
+        return "RESET LOCAL DATABASE"
     if action == "db_reset":
         return f"RESET {profile.upper()} DATABASE"
     if action == "backup_restore":
@@ -360,18 +459,36 @@ def prepare_command(
         argv.append("status")
     elif action == "deploy":
         if profile == "local":
+            rebuild = _boolean(options, "rebuild")
+            selected_services: list[str] = []
+            if rebuild:
+                selected_services = _service_list(
+                    options.get("services"), REBUILD_SERVICE_IDS
+                )
+                if not selected_services:
+                    raise CommandValidationError(
+                        "LOCAL 强制重建必须显式提供非空 services 数组。"
+                    )
+                if "im-mysql" in selected_services:
+                    argv.append("--yes")
+            elif "services" in options:
+                raise CommandValidationError("services 仅可用于 LOCAL 强制重建。")
             argv.append("dev")
-            if _boolean(options, "rebuild"):
-                argv.append("--rebuild")
+            if rebuild:
+                argv.extend(["--rebuild", "--services", *selected_services])
             if _boolean(options, "no_ai"):
                 argv.append("--no-ai")
         elif profile == "sit":
+            if "services" in options:
+                raise CommandValidationError("按服务重建首期仅支持 LOCAL 环境。")
             argv.append("sit")
             if _boolean(options, "rebuild"):
                 argv.append("--rebuild")
             if _boolean(options, "no_ai"):
                 argv.append("--no-ai")
         else:
+            if "services" in options:
+                raise CommandValidationError("按服务重建首期仅支持 LOCAL 环境。")
             argv.extend(["up", "--all"])
             if _boolean(options, "no_build"):
                 argv.append("--no-build")
@@ -560,6 +677,7 @@ def _service_list(value: Any, allowed: tuple[str, ...]) -> list[str]:
     for service in value:
         if not isinstance(service, str) or service not in allowed:
             raise CommandValidationError(f"非法服务名称: {service!r}")
-        if service not in result:
-            result.append(service)
+        if service in result:
+            raise CommandValidationError(f"服务名称重复: {service}")
+        result.append(service)
     return result

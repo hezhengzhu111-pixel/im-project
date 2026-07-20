@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 
 from deploy_utils import (
     ONE_SHOT_SERVICES,
@@ -21,6 +22,35 @@ from .core import compose_up, stop_services, wait_parallel
 
 
 DEPLOY_CONSOLE_PROJECT = "im-deploy-console"
+MIDDLEWARE_REBUILD_SERVICES = (
+    "im-mysql",
+    "im-redis",
+    "im-redis-private-hot",
+    "im-redis-group-hot",
+    "im-files-init",
+)
+APPLICATION_REBUILD_SERVICES = (
+    "im-server",
+    "im-api-server",
+    "im-frontend",
+    "im-admin-server",
+    "im-spring-ai",
+)
+REBUILDABLE_SERVICES = (*MIDDLEWARE_REBUILD_SERVICES, *APPLICATION_REBUILD_SERVICES)
+REBUILD_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "im-server": ("im-redis",),
+    "im-api-server": (
+        "im-mysql",
+        "im-redis",
+        "im-redis-private-hot",
+        "im-redis-group-hot",
+        "im-files-init",
+        "im-server",
+    ),
+    "im-frontend": ("im-api-server",),
+    "im-admin-server": ("im-mysql", "im-redis", "im-api-server"),
+    "im-spring-ai": ("im-redis", "im-api-server"),
+}
 
 
 @dataclass(frozen=True)
@@ -59,15 +89,29 @@ def _is_redis_container(record: _ContainerRecord) -> bool:
     return "redis" in record.service.casefold() or image_name == "redis"
 
 
+def _service_selected(service: str, selected_services: set[str]) -> bool:
+    if service in selected_services:
+        return True
+    return any(
+        service.startswith(selected + "-")
+        for selected in ("im-redis-private-hot", "im-redis-group-hot")
+        if selected in selected_services
+    )
+
+
 def _local_rebuild_cleanup_groups(
-    records: list[_ContainerRecord], workspace: Path
+    records: list[_ContainerRecord],
+    workspace: Path,
+    selected_services: Sequence[str],
 ) -> tuple[list[_ContainerRecord], list[_ContainerRecord]]:
+    selected = set(selected_services)
     managed = [
         record
         for record in records
         if record.project != DEPLOY_CONSOLE_PROJECT
         and record.service != "deploy-console"
         and _belongs_to_workspace(record, workspace)
+        and _service_selected(record.service, selected)
     ]
     redis = [record for record in managed if _is_redis_container(record)]
     redis_ids = {record.container_id for record in redis}
@@ -75,8 +119,84 @@ def _local_rebuild_cleanup_groups(
     return redis, remaining
 
 
-def cleanup_forced_local_rebuild(config: DeploymentConfig) -> None:
+def validate_rebuild_dependencies(
+    config: DeploymentConfig, selected_services: Sequence[str]
+) -> None:
+    """Fail before cleanup when an unselected dependency is not ready."""
+    selected = set(selected_services)
+    dependencies = {
+        dependency
+        for service in selected
+        for dependency in REBUILD_DEPENDENCIES.get(service, ())
+        if dependency not in selected
+    }
+    if not dependencies:
+        return
+    failures: list[str] = []
+    for dependency in sorted(dependencies):
+        status = service_status(
+            config,
+            dependency,
+            one_shot=dependency in ONE_SHOT_SERVICES,
+        )
+        if not status.ready:
+            failures.append(f"{dependency} ({status.detail})")
+    if failures:
+        fatal(
+            "Selected services have unavailable dependencies. "
+            "Select these dependencies for rebuild or start them first:\n"
+            + "\n".join(f"  - {failure}" for failure in failures)
+        )
+
+
+def verify_rebuild_services(
+    config: DeploymentConfig, selected_services: Sequence[str]
+) -> None:
+    """Record and enforce the final health of every explicitly selected service."""
+    failures: list[str] = []
+    for service in selected_services:
+        status = service_status(
+            config,
+            service,
+            one_shot=service in ONE_SHOT_SERVICES,
+        )
+        result = "ready" if status.ready else "failed"
+        print(f"[REBUILD] Health {service}: {result} ({status.detail})")
+        if not status.ready:
+            failures.append(f"{service} ({status.detail})")
+    if failures:
+        fatal(
+            "Selected services failed final health verification:\n"
+            + "\n".join(f"  - {failure}" for failure in failures)
+        )
+
+
+def ready_rebuild_services(
+    config: DeploymentConfig, candidate_services: Sequence[str]
+) -> list[str]:
+    """Return candidates that are ready before a destructive dependency rebuild."""
+    ready: list[str] = []
+    for service in candidate_services:
+        status = service_status(
+            config,
+            service,
+            one_shot=service in ONE_SHOT_SERVICES,
+        )
+        if status.ready:
+            ready.append(service)
+    return ready
+
+
+def cleanup_forced_local_rebuild(
+    config: DeploymentConfig, selected_services: Sequence[str]
+) -> None:
     """Remove workspace containers in a deterministic order while preserving the console."""
+    selected = list(dict.fromkeys(selected_services))
+    if not selected:
+        fatal("Forced LOCAL rebuild requires at least one selected service.")
+    unknown = [service for service in selected if service not in REBUILDABLE_SERVICES]
+    if unknown:
+        fatal("Unknown rebuild services: " + ", ".join(unknown))
     docker_cmd = resolve_executable("Docker", ["docker"])
     format_template = (
         '{{.ID}}\t{{.Names}}\t{{.Image}}\t'
@@ -97,7 +217,7 @@ def cleanup_forced_local_rebuild(config: DeploymentConfig) -> None:
         )
 
     redis, remaining = _local_rebuild_cleanup_groups(
-        _parse_container_records(result.stdout), config.project_dir
+        _parse_container_records(result.stdout), config.project_dir, selected
     )
 
     def remove_group(label: str, records: list[_ContainerRecord]) -> None:
@@ -145,8 +265,17 @@ def up_middleware(
     force_recreate: bool = False,
     no_wait: bool = False,
     timeout_seconds: int = 180,
+    selected_services: Sequence[str] | None = None,
 ) -> None:
-    services = middleware_services()
+    available_services = middleware_services()
+    services = (
+        list(dict.fromkeys(selected_services))
+        if selected_services is not None
+        else available_services
+    )
+    invalid = [service for service in services if service not in available_services]
+    if invalid:
+        fatal("Unknown middleware services: " + ", ".join(invalid))
     validate_compose_services(config, services)
     statuses = [
         service_status(config, service, one_shot=service in ONE_SHOT_SERVICES)

@@ -41,15 +41,77 @@ class CommandPolicyTests(unittest.TestCase):
             {
                 "action": "deploy",
                 "profile": "local",
-                "options": {"rebuild": True, "no_ai": True},
+                "options": {
+                    "rebuild": True,
+                    "services": ["im-api-server", "im-frontend"],
+                    "no_ai": True,
+                },
                 "envFile": "local.env",
             }
         )
         self.assertEqual(command.action, "deploy")
         self.assertIn("dev", command.argv)
         self.assertIn("--rebuild", command.argv)
+        self.assertIn("--services", command.argv)
+        self.assertIn("im-api-server", command.argv)
+        self.assertIn("im-frontend", command.argv)
         self.assertIn("--no-ai", command.argv)
         self.assertIn(str(self.workspace / "build" / "runtime" / "env" / "local.env"), command.argv)
+
+    def test_local_rebuild_requires_explicit_unique_services(self) -> None:
+        with self.assertRaisesRegex(CommandValidationError, "services"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "local",
+                    "options": {"rebuild": True},
+                }
+            )
+        with self.assertRaisesRegex(CommandValidationError, "services"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "local",
+                    "options": {"rebuild": True, "services": []},
+                }
+            )
+        with self.assertRaisesRegex(CommandValidationError, "重复"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "local",
+                    "options": {
+                        "rebuild": True,
+                        "services": ["im-frontend", "im-frontend"],
+                    },
+                }
+            )
+
+    def test_database_rebuild_requires_confirmation_and_global_yes(self) -> None:
+        payload = {
+            "action": "deploy",
+            "profile": "local",
+            "options": {"rebuild": True, "services": ["im-mysql"]},
+        }
+        with self.assertRaisesRegex(CommandValidationError, "RESET LOCAL DATABASE"):
+            self.prepare(payload)
+        payload["confirmation"] = "RESET LOCAL DATABASE"
+        command = self.prepare(payload)
+        self.assertIn("--yes", command.argv)
+        self.assertEqual(command.argv[-3:], ("--rebuild", "--services", "im-mysql"))
+
+    def test_selective_rebuild_is_local_only(self) -> None:
+        with self.assertRaisesRegex(CommandValidationError, "LOCAL"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "sit",
+                    "options": {
+                        "rebuild": True,
+                        "services": ["im-frontend"],
+                    },
+                }
+            )
 
     def test_production_deploy_requires_exact_confirmation(self) -> None:
         with self.assertRaisesRegex(CommandValidationError, "DEPLOY PROD"):

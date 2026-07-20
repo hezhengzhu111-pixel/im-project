@@ -18,10 +18,16 @@ from .core import ensure_runtime, load_runtime
 from .database import check_database, ensure_database, migrate_database, reset_database
 from .diagnostics import diagnose
 from .middleware import (
+    APPLICATION_REBUILD_SERVICES,
+    MIDDLEWARE_REBUILD_SERVICES,
+    REBUILDABLE_SERVICES,
     cleanup_forced_local_rebuild,
     down_middleware,
     middleware_status,
+    ready_rebuild_services,
     up_middleware,
+    validate_rebuild_dependencies,
+    verify_rebuild_services,
 )
 from .packaging import package_android, package_desktop
 from .profile import activate_profile_environment, get_available_profiles, load_profile
@@ -74,6 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     # dev command - Local development
     dev = sub.add_parser("dev", help="本地开发完整流程：启动中间件、初始化数据库、启动服务")
     dev.add_argument("--rebuild", action="store_true", help="强制重新构建")
+    dev.add_argument(
+        "--services",
+        nargs="+",
+        choices=(*REBUILDABLE_SERVICES, "all"),
+        help="强制重建的明确服务列表；使用 all 显式选择全部 LOCAL 服务",
+    )
     dev.add_argument("--no-ai", action="store_true", help="不启动 AI 服务")
 
     # sit command - SIT deployment
@@ -591,12 +603,48 @@ def _move_global_options(argv: list[str]) -> list[str]:
     return [*extracted, *normalized]
 
 
-def _cmd_dev(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False, dry_run: bool = False) -> None:
+def _cmd_dev(
+    ctx: RuntimeContext,
+    *,
+    rebuild: bool = False,
+    rebuild_services: list[str] | None = None,
+    no_ai: bool = False,
+    assume_yes: bool = False,
+    dry_run: bool = False,
+) -> None:
     """Local development full cycle."""
     from . import paths
 
     include_ai = ctx.include_ai and not no_ai
     services = normalize_services(ctx.enabled_services, include_ai=include_ai)
+    selected: list[str] = []
+    if rebuild:
+        if not rebuild_services:
+            raise SystemExit(
+                "Forced LOCAL rebuild requires --services <service...> or --services all."
+            )
+        if "all" in rebuild_services:
+            if len(rebuild_services) != 1:
+                raise SystemExit("Service group 'all' cannot be combined with other services.")
+            selected = [*MIDDLEWARE_REBUILD_SERVICES, *services]
+        else:
+            selected = list(dict.fromkeys(rebuild_services))
+        unavailable = [
+            service
+            for service in selected
+            if service not in MIDDLEWARE_REBUILD_SERVICES and service not in services
+        ]
+        if unavailable:
+            raise SystemExit(
+                "Services are not enabled for the LOCAL profile: " + ", ".join(unavailable)
+            )
+        if "im-mysql" in selected and not assume_yes and not dry_run:
+            raise SystemExit(
+                "Rebuilding im-mysql resets all business databases. "
+                "Re-run with global --yes after explicit confirmation."
+            )
+    elif rebuild_services:
+        raise SystemExit("--services is only valid together with --rebuild.")
 
     if dry_run:
         print("[DRY-RUN] Would run local development cycle:")
@@ -606,12 +654,74 @@ def _cmd_dev(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False,
         print(f"  Include AI: {include_ai}")
         print(f"  Auto DB init: {ctx.auto_init_db}")
         print(f"  Auto migrate: {ctx.auto_migrate}")
-        print(f"  Cleanup non-console workspace containers: {rebuild}")
+        print(f"  Rebuild services: {selected if rebuild else []}")
+        print(f"  Database reset from SQL: {'im-mysql' in selected}")
         return
 
     if rebuild:
-        print("[DEV] Cleaning containers for forced LOCAL rebuild...")
-        cleanup_forced_local_rebuild(ctx.config)
+        print("[REBUILD] Phase 1/6: preflight")
+        database_dependents = (
+            ready_rebuild_services(ctx.config, services)
+            if "im-mysql" in selected
+            else []
+        )
+        validate_rebuild_dependencies(ctx.config, selected)
+        print("[REBUILD] Phase 2/6: cleanup selected services")
+        cleanup_forced_local_rebuild(ctx.config, selected)
+
+        middleware_targets = [
+            service for service in selected if service in MIDDLEWARE_REBUILD_SERVICES
+        ]
+        if middleware_targets:
+            print("[REBUILD] Phase 3/6: rebuild infrastructure")
+            up_middleware(
+                ctx.config,
+                pull=ctx.docker_pull,
+                force_recreate=True,
+                timeout_seconds=ctx.health_timeout,
+                selected_services=middleware_targets,
+            )
+        else:
+            print("[REBUILD] Phase 3/6: no infrastructure service selected")
+
+        if "im-mysql" in selected:
+            print("[REBUILD] Phase 4/6: reset database from SQL scripts")
+            reset_database(
+                ctx.config,
+                assume_yes=True,
+                timeout_seconds=ctx.health_timeout,
+            )
+            check_database(ctx.config, timeout_seconds=ctx.health_timeout)
+        else:
+            print("[REBUILD] Phase 4/6: database not selected; skipped")
+
+        application_targets = [
+            service for service in selected if service in APPLICATION_REBUILD_SERVICES
+        ]
+        if application_targets:
+            print("[REBUILD] Phase 5/6: build selected applications")
+            up_services(
+                ctx.config,
+                application_targets,
+                build=True,
+                pull=ctx.docker_pull,
+                force_recreate=True,
+                no_deps=True,
+                include_ai=include_ai,
+                skip_middleware=True,
+                skip_db=True,
+                skip_migrations=True,
+                no_wait=not ctx.wait_for_ready,
+                timeout_seconds=ctx.health_timeout,
+            )
+        else:
+            print("[REBUILD] Phase 5/6: no application service selected")
+
+        print("[REBUILD] Phase 6/6: final health verification")
+        health_targets = list(dict.fromkeys([*selected, *database_dependents]))
+        verify_rebuild_services(ctx.config, health_targets)
+        print("[REBUILD] Complete: " + ", ".join(selected))
+        return
 
     # Step 1: Start middleware
     print("[DEV] Starting middleware...")
@@ -1075,7 +1185,14 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "dev":
         ctx = create_context(args.profile, env_file, verbose=args.verbose)
-        _cmd_dev(ctx, rebuild=args.rebuild, no_ai=args.no_ai, dry_run=args.dry_run)
+        _cmd_dev(
+            ctx,
+            rebuild=args.rebuild,
+            rebuild_services=args.services,
+            no_ai=args.no_ai,
+            assume_yes=args.yes,
+            dry_run=args.dry_run,
+        )
         return
 
     if args.command == "sit":

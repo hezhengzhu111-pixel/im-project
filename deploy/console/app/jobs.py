@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -17,6 +18,17 @@ from commands import PreparedCommand
 
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 RUNNER_STALE_SECONDS = 20.0
+REBUILD_PHASE_PATTERN = re.compile(
+    r"^\[REBUILD\] Phase (\d+)/(\d+): (.+)$"
+)
+REMOVED_CONTAINERS_PATTERN = re.compile(
+    r"^\[LOCAL-REBUILD [^]]+\] removing: (.+)$"
+)
+SQL_IMPORT_PATTERN = re.compile(r"^\[DB\] importing (.+\.sql)$", re.IGNORECASE)
+MIGRATION_PATTERN = re.compile(r"^\[DB\] Applying migration: (.+)$")
+REBUILD_HEALTH_PATTERN = re.compile(
+    r"^\[REBUILD\] Health ([A-Za-z0-9_-]+): (ready|failed) \((.*)\)$"
+)
 
 
 def _now() -> str:
@@ -46,6 +58,7 @@ class Job:
     phase: str = "queued"
     progress: int = 0
     artifacts: list[dict[str, Any]] = field(default_factory=list)
+    execution: dict[str, Any] = field(default_factory=dict)
     sequence: int = 0
     lines: deque[tuple[int, str]] = field(
         default_factory=lambda: deque(maxlen=5000), repr=False
@@ -82,6 +95,7 @@ class Job:
             "phase": self.phase,
             "progress": self.progress,
             "artifacts": self.artifacts,
+            "execution": self.execution,
         }
 
 
@@ -118,6 +132,7 @@ class JobManager:
             log_path=self.log_dir / "pending.log",
             operator=str(command.request.get("operator", "local-user")),
             reason=str(command.request.get("reason", "console")),
+            execution=_initial_execution(command.request),
         )
         job.log_path = self.log_dir / f"{job.id}.log"
         with self.lock:
@@ -200,16 +215,18 @@ class JobManager:
             return None
         if command:
             job.command = command[:4096]
-        if phase:
+        has_structured_phases = bool(job.execution.get("phases"))
+        if phase and (phase != "running" or not has_structured_phases):
             job.phase = phase[:80]
         if progress is not None:
-            job.progress = max(0, min(int(progress), 99))
+            job.progress = max(job.progress, max(0, min(int(progress), 99)))
         self.log_dir.mkdir(parents=True, exist_ok=True)
         with job.log_path.open("a", encoding="utf-8", newline="\n") as log_file:
             for line in lines[:500]:
                 clean = str(line).rstrip("\r\n")
                 log_file.write(clean + "\n")
                 job.append(clean)
+                _record_execution_line(job, clean)
         self._persist(job)
         return job
 
@@ -238,6 +255,7 @@ class JobManager:
                 job.build_id = build_id[:160]
             if artifacts:
                 job.artifacts = artifacts[:50]
+            _finish_execution(job)
             message = f"[CONSOLE] Task finished: {job.status} (exit {job.exit_code})"
             job.append(message)
             job.condition.notify_all()
@@ -369,6 +387,7 @@ class JobManager:
                     phase=str(data.get("phase", status)),
                     progress=int(data.get("progress", 100 if status in TERMINAL_STATES else 0)),
                     artifacts=data.get("artifacts", []) if isinstance(data.get("artifacts", []), list) else [],
+                    execution=data.get("execution", {}) if isinstance(data.get("execution", {}), dict) else {},
                 )
                 if log_path.is_file():
                     for line in deque(
@@ -393,3 +412,81 @@ class JobManager:
 
 def _valid_job_id(value: str) -> bool:
     return len(value) == 32 and all(character in "0123456789abcdef" for character in value)
+
+
+def _initial_execution(request: dict[str, Any]) -> dict[str, Any]:
+    options = request.get("options", {})
+    services = options.get("services", []) if isinstance(options, dict) else []
+    selected = [service for service in services if isinstance(service, str)]
+    return {
+        "selectedServices": selected,
+        "removedContainers": [],
+        "sqlFiles": [],
+        "phases": [],
+        "finalHealth": {},
+    }
+
+
+def _append_unique(values: list[str], value: str) -> None:
+    if value and value not in values:
+        values.append(value)
+
+
+def _record_execution_line(job: Job, line: str) -> None:
+    phase_match = REBUILD_PHASE_PATTERN.match(line)
+    if phase_match:
+        phase_index = int(phase_match.group(1))
+        phase_total = max(1, int(phase_match.group(2)))
+        phases = job.execution.setdefault("phases", [])
+        for previous in phases:
+            if previous.get("status") == "running":
+                previous["status"] = "succeeded"
+        phase = {
+            "index": phase_index,
+            "total": phase_total,
+            "name": phase_match.group(3)[:120],
+            "status": "running",
+        }
+        phases.append(phase)
+        job.phase = phase["name"]
+        job.progress = max(job.progress, min(95, int(((phase_index - 1) / phase_total) * 100) + 2))
+        return
+
+    removal_match = REMOVED_CONTAINERS_PATTERN.match(line)
+    if removal_match:
+        removed = job.execution.setdefault("removedContainers", [])
+        for container in removal_match.group(1).split(","):
+            _append_unique(removed, container.strip()[:160])
+        return
+
+    sql_match = SQL_IMPORT_PATTERN.match(line)
+    if sql_match:
+        sql_files = job.execution.setdefault("sqlFiles", [])
+        _append_unique(sql_files, Path(sql_match.group(1)).name[:160])
+        return
+
+    migration_match = MIGRATION_PATTERN.match(line)
+    if migration_match:
+        sql_files = job.execution.setdefault("sqlFiles", [])
+        migration = Path(migration_match.group(1)).name
+        if not migration.lower().endswith(".sql"):
+            migration += ".sql"
+        _append_unique(sql_files, migration[:160])
+        return
+
+    health_match = REBUILD_HEALTH_PATTERN.match(line)
+    if health_match:
+        health = job.execution.setdefault("finalHealth", {})
+        health[health_match.group(1)] = {
+            "status": health_match.group(2),
+            "detail": health_match.group(3)[:240],
+        }
+
+
+def _finish_execution(job: Job) -> None:
+    phases = job.execution.get("phases", [])
+    if not isinstance(phases, list):
+        return
+    for phase in phases:
+        if phase.get("status") == "running":
+            phase["status"] = "succeeded" if job.status == "succeeded" else job.status
