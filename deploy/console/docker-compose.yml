@@ -23,6 +23,7 @@ services:
       - ../../build:/workspace/build:ro
       - ../../build/logs/deploy-console:/workspace/build/logs/deploy-console
       - ../../build/reports/deploy-console:/workspace/build/reports/deploy-console
+      - ../../build/runtime/deploy-console/settings:/workspace/build/runtime/deploy-console/settings
     read_only: true
     tmpfs:
       - /tmp:size=128m,mode=1777

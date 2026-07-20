@@ -41,6 +41,11 @@ class ConsoleComposeTests(unittest.TestCase):
         self.assertIn('id="rebuildPlanButton"', markup)
         self.assertIn("rebuildServices", script)
         self.assertIn("RESET LOCAL DATABASE", script)
+        self.assertIn('id="telemetryInterval"', markup)
+        self.assertIn('id="dockerStorage"', markup)
+        self.assertIn('id="recompileOption"', markup)
+        self.assertIn("streamServiceLogs(options.service", script)
+        self.assertIn("formatDateTimeWithSeconds", script)
 
     def test_rendered_compose_has_no_source_or_docker_socket_mount(self) -> None:
         docker = shutil.which("docker")

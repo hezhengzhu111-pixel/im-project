@@ -13,7 +13,7 @@ import signal
 import sys
 import threading
 import time
-from collections import deque
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -115,6 +115,30 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json_error(HTTPStatus.BAD_REQUEST, "非法 profile。")
             else:
                 self._json(HTTPStatus.OK, self._containers(profile))
+            return
+        if parsed.path == "/api/telemetry":
+            profile = parse_qs(parsed.query).get("profile", ["local"])[0]
+            if profile not in PROFILES:
+                self._json_error(HTTPStatus.BAD_REQUEST, "非法 profile。")
+            else:
+                self._json(
+                    HTTPStatus.OK,
+                    self.server.manager.telemetry_snapshot(profile),
+                )
+            return
+        if parsed.path == "/api/telemetry/events":
+            query = parse_qs(parsed.query)
+            profile = query.get("profile", ["local"])[0]
+            after = _bounded_int(
+                query.get("after", ["0"])[0], 0, 2**31 - 1, 0
+            )
+            if profile not in PROFILES:
+                self._json_error(HTTPStatus.BAD_REQUEST, "非法 profile。")
+            else:
+                self._stream_telemetry(profile, after)
+            return
+        if parsed.path == "/api/settings":
+            self._json(HTTPStatus.OK, self.server.manager.settings())
             return
         if parsed.path == "/api/metrics":
             self._json(HTTPStatus.OK, self._capability("metrics", {}))
@@ -243,6 +267,34 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         self._json_error(HTTPStatus.NOT_FOUND, "接口不存在。")
 
+    def do_PUT(self) -> None:  # noqa: N802
+        if not self._validate_host():
+            return
+        parsed = urlsplit(self.path)
+        if not self._validate_authentication() or not self._validate_mutation_origin():
+            return
+        if parsed.path != "/api/settings":
+            self._json_error(HTTPStatus.NOT_FOUND, "接口不存在。")
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        if set(payload) != {"telemetryIntervalSeconds"}:
+            self._json_error(HTTPStatus.BAD_REQUEST, "设置字段不受支持。")
+            return
+        interval = payload.get("telemetryIntervalSeconds")
+        if isinstance(interval, bool) or not isinstance(interval, int):
+            self._json_error(HTTPStatus.BAD_REQUEST, "刷新频率必须是整数。")
+            return
+        try:
+            settings = self.server.manager.update_settings(
+                telemetry_interval_seconds=interval
+            )
+        except (OSError, ValueError) as exc:
+            self._json_error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        self._json(HTTPStatus.OK, settings)
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._json_error(HTTPStatus.METHOD_NOT_ALLOWED, "不支持跨源请求。")
 
@@ -260,6 +312,27 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json_error(HTTPStatus.BAD_REQUEST, "capabilities 必须是对象。")
                 return
             self._json(HTTPStatus.OK, self.server.manager.heartbeat(runner_id, capabilities))
+            return
+        if path == "/api/runner/telemetry":
+            telemetry = payload.get("telemetry")
+            if not isinstance(telemetry, dict):
+                self._json_error(HTTPStatus.BAD_REQUEST, "telemetry 必须是对象。")
+                return
+            sampled_at = telemetry.get("sampledAt")
+            containers = telemetry.get("containers")
+            metrics = telemetry.get("metrics")
+            if (
+                not isinstance(sampled_at, str)
+                or not isinstance(containers, dict)
+                or not isinstance(metrics, dict)
+                or set(containers).difference(PROFILES)
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "telemetry 结构非法。")
+                return
+            telemetry = dict(telemetry)
+            telemetry["receivedAt"] = _iso_now()
+            settings = self.server.manager.update_telemetry(runner_id, telemetry)
+            self._json(HTTPStatus.OK, {"settings": settings})
             return
         if path == "/api/runner/claim":
             job = self.server.manager.claim(runner_id)
@@ -298,6 +371,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 status=status,
                 build_id=payload.get("buildId") if isinstance(payload.get("buildId"), str) else None,
                 artifacts=payload.get("artifacts") if isinstance(payload.get("artifacts"), list) else None,
+                execution=payload.get("execution") if isinstance(payload.get("execution"), dict) else None,
             )
             if job is None:
                 self._json_error(HTTPStatus.NOT_FOUND, "任务不存在或不属于该代理。")
@@ -438,11 +512,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         cursor = after
         try:
             while True:
-                update = self.server.manager.events_after(job, cursor, timeout=12)
+                update = self.server.manager.events_after(job, cursor, timeout=5)
                 for item in update["lines"]:
                     cursor = max(cursor, item["sequence"])
-                    self._sse("log", item)
+                    self._sse("log", item, event_id=str(item["sequence"]))
                 self._sse("state", update["job"])
+                if not update["lines"]:
+                    self._sse("heartbeat", {"time": time.time(), "cursor": cursor})
                 self.wfile.flush()
                 if update["job"]["status"] in TERMINAL_STATES and cursor >= update["job"]["lastSequence"]:
                     return
@@ -453,13 +529,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         profile = query.get("profile", ["local"])[0]
         service = query.get("service", ["im-api-server"])[0]
         tail = _bounded_int(query.get("tail", ["200"])[0], 1, 5000, 200)
+        after = query.get("after", [""])[0]
         if profile not in PROFILES or service not in LOG_SERVICES:
             self._json_error(HTTPStatus.BAD_REQUEST, "profile 或服务名称非法。")
             return
         if not self.server.log_stream_slots.acquire(blocking=False):
             self._json_error(HTTPStatus.TOO_MANY_REQUESTS, "实时日志连接数已达上限。")
             return
-        path = self.server.workspace / "build" / "logs" / "deploy-console" / "services" / profile / f"{service}.log"
         self.send_response(HTTPStatus.OK)
         self._security_headers(api=True)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -467,38 +543,115 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
-            existing = deque(maxlen=tail)
-            if path.is_file():
-                existing.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
-            for line in existing:
-                self._sse("log", {"line": _strip_terminal_codes(line)})
-            self.wfile.flush()
-            position = path.stat().st_size if path.is_file() else 0
+            current_container = ""
+            position = 0
+            initial = True
+            keepalive_at = 0.0
             while True:
+                container_id = self.server.manager.service_container_id(profile, service) or ""
+                if container_id != current_container:
+                    current_container = container_id
+                    position = 0
+                    self._sse(
+                        "container",
+                        {
+                            "containerId": current_container or None,
+                            "timestamp": _iso_now(),
+                        },
+                    )
+                    initial = True
+                path = _service_log_path(
+                    self.server.workspace, profile, service, current_container
+                )
                 if path.is_file():
+                    size = path.stat().st_size
+                    if size < position:
+                        position = 0
+                        initial = True
+                    if initial:
+                        cursor_container, cursor_position = _parse_log_cursor(after)
+                        if cursor_container == current_container:
+                            position = min(cursor_position, size)
+                        else:
+                            for end_offset, line in _tail_file(path, tail):
+                                position = end_offset
+                                cursor = _log_cursor(current_container, position)
+                                timestamp, message = _docker_log_event(line)
+                                self._sse(
+                                    "log",
+                                    {
+                                        "cursor": cursor,
+                                        "containerId": current_container or None,
+                                        "timestamp": timestamp,
+                                        "line": _strip_terminal_codes(message),
+                                    },
+                                    event_id=cursor,
+                                )
+                            position = size
+                        initial = False
                     with path.open("rb") as stream:
                         stream.seek(position)
                         while line := stream.readline():
+                            position = stream.tell()
+                            cursor = _log_cursor(current_container, position)
+                            timestamp, message = _docker_log_event(
+                                line.decode("utf-8", errors="replace").rstrip("\r\n")
+                            )
                             self._sse(
                                 "log",
                                 {
-                                    "line": _strip_terminal_codes(
-                                        line.decode("utf-8", errors="replace").rstrip("\r\n"),
-                                    )
+                                    "cursor": cursor,
+                                    "containerId": current_container or None,
+                                    "timestamp": timestamp,
+                                    "line": _strip_terminal_codes(message),
                                 },
+                                event_id=cursor,
                             )
-                        position = stream.tell()
-                self._sse("keepalive", {"time": time.time()})
+                now = time.monotonic()
+                if now - keepalive_at >= 5:
+                    keepalive_at = now
+                    self._sse("heartbeat", {"time": time.time()})
                 self.wfile.flush()
-                time.sleep(1)
+                time.sleep(0.2)
         except (BrokenPipeError, ConnectionResetError, OSError, TimeoutError):
             return
         finally:
             self.server.log_stream_slots.release()
 
-    def _sse(self, event: str, data: dict[str, Any]) -> None:
+    def _stream_telemetry(self, profile: str, after: int) -> None:
+        self.send_response(HTTPStatus.OK)
+        self._security_headers(api=True)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        cursor = after
+        try:
+            while True:
+                snapshot = self.server.manager.telemetry_after(
+                    profile, cursor, timeout=5
+                )
+                sequence = int(snapshot.get("sequence", 0))
+                if sequence > cursor:
+                    cursor = sequence
+                    self._sse("telemetry", snapshot, event_id=str(sequence))
+                else:
+                    self._sse("heartbeat", {"time": time.time(), "cursor": cursor})
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError, TimeoutError):
+            return
+
+    def _sse(
+        self, event: str, data: dict[str, Any], *, event_id: str | None = None
+    ) -> None:
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        self.wfile.write(f"event: {event}\ndata: {payload}\n\n".encode("utf-8"))
+        prefix = "retry: 1000\n"
+        if event_id is not None:
+            prefix += f"id: {event_id}\n"
+        self.wfile.write(
+            f"{prefix}event: {event}\ndata: {payload}\n\n".encode("utf-8")
+        )
 
     def _health(self) -> dict[str, Any]:
         runner = self.server.manager.runner_status()
@@ -513,7 +666,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return self.server.manager.runner_status().get("capabilities", {}).get(name, default)
 
     def _containers(self, profile: str) -> dict[str, Any]:
-        containers = self._capability("containers", {}).get(profile, [])
+        telemetry = self.server.manager.telemetry_snapshot(profile)
+        containers = telemetry.get("containers", [])
+        if not containers:
+            containers = self._capability("containers", {}).get(profile, [])
         return {"profile": profile, "containers": containers, "runner": self.server.manager.runner_status()["online"]}
 
     def _env_files(self) -> list[str]:
@@ -632,6 +788,76 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
 def _strip_terminal_codes(value: str) -> str:
     return ANSI_ESCAPE_LITERAL.sub("", ANSI_ESCAPE.sub("", value))
+
+
+def _docker_log_event(value: str) -> tuple[str, str]:
+    timestamp, separator, message = value.partition(" ")
+    if separator and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})",
+        timestamp,
+    ):
+        return timestamp, message
+    return _iso_now(), value
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _service_log_path(
+    workspace: Path, profile: str, service: str, container_id: str
+) -> Path:
+    root = workspace / "build" / "logs" / "deploy-console" / "services" / profile
+    if re.fullmatch(r"[0-9a-fA-F]{12,64}", container_id):
+        return root / service / f"{container_id}.log"
+    return root / f"{service}.log"
+
+
+def _log_cursor(container_id: str, position: int) -> str:
+    return f"{container_id}:{max(0, position)}"
+
+
+def _parse_log_cursor(value: str) -> tuple[str, int]:
+    container_id, separator, raw_position = value.partition(":")
+    if (
+        not separator
+        or re.fullmatch(r"[0-9a-fA-F]{12,64}", container_id) is None
+    ):
+        return "", 0
+    try:
+        position = int(raw_position)
+    except ValueError:
+        return "", 0
+    return container_id, max(0, position)
+
+
+def _tail_file(path: Path, count: int) -> list[tuple[int, str]]:
+    """Read a bounded tail and retain each line's absolute end offset."""
+    size = path.stat().st_size
+    if size <= 0:
+        return []
+    read_size = min(size, 16 * 1024 * 1024)
+    start = size - read_size
+    with path.open("rb") as stream:
+        stream.seek(start)
+        data = stream.read(read_size)
+    if start > 0:
+        boundary = data.find(b"\n")
+        if boundary < 0:
+            return []
+        start += boundary + 1
+        data = data[boundary + 1 :]
+    rows: list[tuple[int, str]] = []
+    offset = start
+    for raw in data.splitlines(keepends=True):
+        offset += len(raw)
+        rows.append(
+            (
+                offset,
+                raw.rstrip(b"\r\n").decode("utf-8", errors="replace"),
+            )
+        )
+    return rows[-count:]
 
 
 def _bounded_int(value: str, minimum: int, maximum: int, default: int) -> int:

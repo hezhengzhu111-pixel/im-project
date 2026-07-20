@@ -153,7 +153,7 @@ ACTION_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "按 local、SIT 或 prod 场景执行完整部署。",
         "category": "lifecycle",
         "icon": "rocket",
-        "options": ("rebuild", "services", "no_ai", "no_build"),
+        "options": ("rebuild", "services", "no_ai", "no_build", "recompile"),
     },
     {
         "id": "restart",
@@ -310,7 +310,7 @@ ACTION_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "读取白名单应用服务的有限行日志。",
         "category": "remote",
         "icon": "terminal",
-        "options": ("service", "tail"),
+        "options": ("service", "tail", "follow"),
     },
     {
         "id": "remote_deploy",
@@ -460,6 +460,7 @@ def prepare_command(
     elif action == "deploy":
         if profile == "local":
             rebuild = _boolean(options, "rebuild")
+            recompile = _boolean(options, "recompile")
             selected_services: list[str] = []
             if rebuild:
                 selected_services = _service_list(
@@ -476,9 +477,13 @@ def prepare_command(
             argv.append("dev")
             if rebuild:
                 argv.extend(["--rebuild", "--services", *selected_services])
+            elif recompile:
+                argv.append("--build")
             if _boolean(options, "no_ai"):
                 argv.append("--no-ai")
         elif profile == "sit":
+            if "recompile" in options and not _boolean(options, "recompile"):
+                raise CommandValidationError("SIT 完整部署必须重新编译应用服务。")
             if "services" in options:
                 raise CommandValidationError("按服务重建首期仅支持 LOCAL 环境。")
             argv.append("sit")
@@ -487,11 +492,11 @@ def prepare_command(
             if _boolean(options, "no_ai"):
                 argv.append("--no-ai")
         else:
+            if _boolean(options, "recompile"):
+                raise CommandValidationError("PROD 禁止现场编译，必须使用不可变发布镜像。")
             if "services" in options:
                 raise CommandValidationError("按服务重建首期仅支持 LOCAL 环境。")
-            argv.extend(["up", "--all"])
-            if _boolean(options, "no_build"):
-                argv.append("--no-build")
+            argv.extend(["up", "--all", "--no-build"])
     elif action == "stop":
         argv.append("down")
     elif action == "restart":
@@ -561,6 +566,8 @@ def prepare_command(
         service = _choice(options, "service", APP_SERVICES, default="im-api-server")
         tail = _integer(options, "tail", default=200, minimum=1, maximum=5000)
         argv.extend(["remote", "logs", service, "--tail", str(tail)])
+        if _boolean(options, "follow"):
+            argv.append("--follow")
     elif action == "remote_deploy":
         release_id = _text(options, "release_id", RELEASE_ID_PATTERN)
         argv.extend(["remote", "deploy", release_id, "--yes"])

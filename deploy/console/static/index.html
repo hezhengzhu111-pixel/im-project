@@ -32,6 +32,7 @@
           <div class="command-actions">
             <label class="select-field"><span>环境</span><select id="profileSelect"><option value="local">LOCAL</option><option value="sit">SIT</option><option value="prod">PROD</option></select></label>
             <label class="select-field config-field"><span>配置</span><select id="envFileSelect"><option value="">默认配置</option></select></label>
+            <label class="select-field"><span>刷新</span><select id="telemetryInterval"><option value="1">1 秒</option><option value="2" selected>2 秒</option><option value="5">5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option><option value="pause">暂停</option></select></label>
             <div id="dockerState" class="status-pill waiting"><span class="status-dot"></span><span>连接 Docker</span></div>
             <button id="taskToggle" class="header-button" type="button"><span>当前任务</span><strong id="taskBadge">空闲</strong></button>
             <button id="refreshButton" class="icon-button" type="button" title="刷新" aria-label="刷新">↻</button>
@@ -42,9 +43,12 @@
           <section id="view-overview" class="page-view active" data-page="overview">
             <div class="metrics-grid" aria-label="环境指标">
               <article class="metric-card"><small>Docker Engine</small><strong id="dockerVersion">—</strong><span>宿主执行环境</span></article>
+              <article class="metric-card"><small>宿主 Runner</small><strong id="runnerState">—</strong><span id="runnerSummary">等待连接</span></article>
               <article class="metric-card"><small>当前容器</small><strong id="containerCount">0</strong><span id="containerSummary">尚未读取</span></article>
               <article class="metric-card"><small>健康服务</small><strong id="healthyCount">0</strong><span id="healthSummary">等待检查</span></article>
               <article class="metric-card"><small>任务队列</small><strong id="queueCount">0</strong><span id="queueSummary">没有活动任务</span></article>
+              <article class="metric-card"><small>工作区磁盘</small><strong id="workspaceDisk">—</strong><span id="workspaceDiskSummary">等待采样</span></article>
+              <article class="metric-card"><small>实时采样</small><strong id="telemetryState">等待</strong><span id="telemetrySummary">尚未收到指标</span></article>
             </div>
 
             <section class="panel quick-panel">
@@ -60,13 +64,18 @@
             <div class="two-column-grid overview-grid">
               <section class="panel">
                 <div class="section-heading"><div><h2>服务摘要</h2><p id="profileBadge">LOCAL 运行状态</p></div><button class="text-button" type="button" data-open-operations="services">全部服务</button></div>
-                <div class="service-list" data-service-list><div class="empty-state">正在读取容器状态…</div></div>
+                <div class="service-list detailed telemetry-services" data-service-list><div class="empty-state">正在读取容器状态…</div></div>
               </section>
               <section class="panel">
                 <div class="section-heading"><div><h2>生产就绪</h2><p>环境、凭据与发布门禁</p></div><span id="readinessState" class="state-badge neutral">检查中</span></div>
                 <div id="readinessList" class="readiness-list"><div class="empty-state">正在检查…</div></div>
               </section>
             </div>
+
+            <section class="panel docker-storage-panel">
+              <div class="section-heading"><div><h2>Docker 存储</h2><p id="storageSampledAt">镜像、容器、Volume 与 Build Cache</p></div></div>
+              <div id="dockerStorage" class="storage-grid"><div class="empty-state">正在读取 Docker 存储…</div></div>
+            </section>
 
             <section class="panel">
               <div class="section-heading"><div><h2>最近任务</h2><p id="recentFailure">暂无失败任务</p></div><button class="text-button" type="button" data-open-operations="audit">审计历史</button></div>
@@ -87,7 +96,7 @@
               <div id="fullDeployPanel" class="workflow-panel active">
                 <div class="workflow-copy"><span class="step-number">01</span><div><h3>完整部署当前环境</h3><p>执行环境预检、中间件启动、数据库迁移、应用构建与健康检查。</p></div></div>
                 <div class="option-grid">
-                  <label class="check-card"><input id="noBuildOption" type="checkbox"><span><strong>跳过镜像构建</strong><small>仅复用已有镜像启动服务</small></span></label>
+                  <label class="check-card"><input id="recompileOption" type="checkbox"><span><strong>重新编译应用服务</strong><small id="recompileHint">LOCAL 默认复用已有镜像，可按需重新编译</small></span></label>
                   <label class="check-card"><input id="noAiOption" type="checkbox"><span><strong>跳过 AI 服务</strong><small>不部署 Spring AI 工作节点</small></span></label>
                 </div>
                 <div class="action-row"><button id="primaryDeploy" class="primary-button" type="button">部署 LOCAL 环境</button><button class="secondary-button" type="button" data-action="doctor">运行环境检查</button></div>
@@ -180,7 +189,8 @@
     <aside id="taskDrawer" class="task-drawer" aria-label="当前任务">
       <div class="drawer-header"><div><small>当前任务</small><h2 id="terminalTitle">任务输出</h2></div><button id="closeDrawer" class="icon-button" type="button" aria-label="关闭">×</button></div>
       <div class="task-progress"><span id="jobPhase">等待任务</span><strong id="jobProgress">0%</strong><div><i id="jobProgressBar"></i></div></div>
-      <div class="drawer-toolbar"><span id="jobStatus" class="state-badge neutral">IDLE</span><div><button id="cancelJob" class="text-button danger-text" type="button" disabled>取消任务</button><button id="clearLog" class="text-button" type="button">清空</button></div></div>
+      <div id="taskResult" class="task-result hidden"></div>
+      <div class="drawer-toolbar"><div class="stream-state"><span id="jobStatus" class="state-badge neutral">IDLE</span><span id="streamConnection" class="connection-state">未连接</span></div><div><label class="inline-check"><input id="autoScrollLog" type="checkbox" checked>自动滚动</label><button id="pauseLog" class="text-button" type="button">暂停显示</button><button id="cancelJob" class="text-button danger-text" type="button" disabled>取消任务</button><button id="clearLog" class="text-button" type="button">清空</button></div></div>
       <div class="terminal-body"><ol id="terminalLines" class="terminal-lines" aria-live="polite"><li><span class="line-number">1</span><span class="line-content muted">等待任务。所有命令均由白名单生成。</span></li></ol></div>
     </aside>
     <button id="drawerBackdrop" class="drawer-backdrop" type="button" aria-label="关闭任务抽屉"></button>

@@ -6,23 +6,36 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "deploy" / "console" / "app"
 sys.path.insert(0, str(APP_DIR))
 
+from commands import PreparedCommand  # noqa: E402
 from jobs import JobManager  # noqa: E402
-from server import ConsoleHandler, ConsoleHTTPServer, _strip_terminal_codes  # noqa: E402
+from server import (  # noqa: E402
+    ConsoleHandler,
+    ConsoleHTTPServer,
+    _docker_log_event,
+    _service_log_path,
+    _strip_terminal_codes,
+)
 
 
 class ServerSecurityTests(unittest.TestCase):
     def test_terminal_codes_are_removed_from_service_logs(self) -> None:
         value = "prefix \x1b[32mgreen\x1b[0m and \\x1b[31mliteral\\x1b[0m"
         self.assertEqual(_strip_terminal_codes(value), "prefix green and literal")
+        self.assertEqual(
+            _docker_log_event("2026-07-20T01:02:03.123456789Z message"),
+            ("2026-07-20T01:02:03.123456789Z", "message"),
+        )
 
     def setUp(self) -> None:
         work = ROOT / "build" / "work"
@@ -66,6 +79,42 @@ class ServerSecurityTests(unittest.TestCase):
     def auth(self):
         return {"Authorization": "Bearer browser-token-" + "a" * 40}
 
+    @property
+    def runner_auth(self):
+        return {"Authorization": "Bearer runner-token-" + "b" * 40}
+
+    def open_stream(self, path: str):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request(
+            "GET",
+            path,
+            headers={"Host": f"127.0.0.1:{self.port}", **self.auth},
+        )
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        return connection, response
+
+    def read_sse(self, response, event_name: str):
+        for _ in range(40):
+            event = "message"
+            event_id = ""
+            data = ""
+            while True:
+                raw = response.fp.readline()
+                self.assertTrue(raw, "SSE stream ended before the expected event")
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if not line:
+                    break
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("id:"):
+                    event_id = line[3:].strip()
+                elif line.startswith("data:"):
+                    data += line[5:].lstrip()
+            if event == event_name:
+                return event_id, json.loads(data)
+        self.fail(f"SSE event not received: {event_name}")
+
     def test_health_and_static_are_public_but_api_requires_bearer(self) -> None:
         self.assertEqual(self.request("GET", "/healthz")[0], 200)
         self.assertEqual(self.request("GET", "/")[0], 200)
@@ -93,6 +142,171 @@ class ServerSecurityTests(unittest.TestCase):
         self.assertNotIn("absolutePath", artifact)
         self.assertEqual(self.request("GET", artifact["downloadUrl"], headers=self.auth)[0], 200)
         self.assertEqual(self.request("GET", "/api/artifacts/../../etc/passwd", headers=self.auth)[0], 404)
+
+    def test_settings_and_runner_telemetry_api_are_strict(self) -> None:
+        mutation_headers = {
+            **self.auth,
+            "Content-Type": "application/json",
+            "X-Requested-With": "IM-Deploy-Console",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+        status, _ = self.request(
+            "PUT",
+            "/api/settings",
+            headers=mutation_headers,
+            body=json.dumps({"telemetryIntervalSeconds": 3}).encode(),
+        )
+        self.assertEqual(status, 400)
+        status, body = self.request(
+            "PUT",
+            "/api/settings",
+            headers=mutation_headers,
+            body=json.dumps({"telemetryIntervalSeconds": 1}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["telemetryIntervalSeconds"], 1)
+
+        telemetry = {
+            "runnerId": "runner-api-test",
+            "telemetry": {
+                "sampledAt": "2026-07-20T01:02:03+00:00",
+                "docker": {"reachable": True, "version": "test-engine"},
+                "host": {"workspaceDisk": {"totalBytes": 100}},
+                "storage": {"items": []},
+                "containers": {
+                    "local": [{"id": "abc123", "service": "im-api-server", "state": "running"}],
+                    "sit": [],
+                    "prod": [],
+                },
+                "metrics": {"containers": [{"id": "abc123", "cpuPercentValue": 4.2}]},
+                "capabilities": {
+                    "docker": {"reachable": True, "version": "test-engine"},
+                    "readiness": {},
+                },
+            },
+        }
+        status, _ = self.request(
+            "POST",
+            "/api/runner/telemetry",
+            headers={**self.runner_auth, "Content-Type": "application/json"},
+            body=json.dumps(telemetry).encode(),
+        )
+        self.assertEqual(status, 200)
+        status, body = self.request("GET", "/api/telemetry?profile=local", headers=self.auth)
+        self.assertEqual(status, 200)
+        snapshot = json.loads(body)
+        self.assertEqual(snapshot["docker"]["version"], "test-engine")
+        self.assertEqual(snapshot["metrics"]["containers"][0]["cpuPercentValue"], 4.2)
+
+    def test_task_sse_is_live_and_resumes_without_duplicate_lines(self) -> None:
+        request = {
+            "action": "status",
+            "profile": "local",
+            "options": {},
+            "operator": "unit-test",
+            "reason": "sse-latency",
+        }
+        command = PreparedCommand(
+            "status", "local", ("python", "imctl.py", "status"), None, "host", request
+        )
+        job = self.manager.submit(command)
+        self.manager.claim("runner-sse-test")
+        connection, response = self.open_stream(f"/api/jobs/{job.id}/events?after=0")
+        produced: dict[int, float] = {}
+
+        def emit():
+            time.sleep(0.1)
+            for index in range(8):
+                produced[index] = time.monotonic()
+                self.manager.append_logs(
+                    job.id, "runner-sse-test", [f"live-tick-{index}"]
+                )
+                time.sleep(0.25)
+            self.manager.complete(job.id, "runner-sse-test", exit_code=0, status="succeeded")
+
+        producer = threading.Thread(target=emit, daemon=True)
+        producer.start()
+        latencies = []
+        for index in range(8):
+            event_id, payload = self.read_sse(response, "log")
+            latencies.append(time.monotonic() - produced[index])
+            self.assertEqual(event_id, str(index + 1))
+            self.assertEqual(payload["line"], f"live-tick-{index}")
+        p95 = sorted(latencies)[max(0, int(len(latencies) * 0.95) - 1)]
+        self.assertLess(p95, 1.0)
+        connection.close()
+        producer.join(timeout=2)
+
+        resumed_connection, resumed = self.open_stream(
+            f"/api/jobs/{job.id}/events?after=8"
+        )
+        resumed_id, resumed_payload = self.read_sse(resumed, "log")
+        self.assertEqual(resumed_id, "9")
+        self.assertNotIn("live-tick", resumed_payload["line"])
+        resumed_connection.close()
+
+    def test_service_log_tail_cursor_and_container_switch(self) -> None:
+        old_id = "abc123def456"
+        new_id = "def456abc123"
+
+        def publish(container_id: str) -> None:
+            self.manager.update_telemetry(
+                "runner-log-test",
+                {
+                    "sampledAt": "2026-07-20T01:02:03+00:00",
+                    "containers": {
+                        "local": [
+                            {
+                                "id": container_id,
+                                "service": "im-api-server",
+                                "state": "running",
+                            }
+                        ],
+                        "sit": [],
+                        "prod": [],
+                    },
+                    "metrics": {"containers": []},
+                    "capabilities": {},
+                },
+            )
+
+        publish(old_id)
+        old_path = _service_log_path(
+            self.workspace, "local", "im-api-server", old_id
+        )
+        old_path.parent.mkdir(parents=True)
+        old_path.write_text("one\r\ntwo\nthree\n", encoding="utf-8")
+        connection, response = self.open_stream(
+            "/api/service-logs?profile=local&service=im-api-server&tail=2"
+        )
+        _, first = self.read_sse(response, "log")
+        _, second = self.read_sse(response, "log")
+        self.assertEqual([first["line"], second["line"]], ["two", "three"])
+        cursor = second["cursor"]
+        connection.close()
+
+        with old_path.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write("four\n")
+        resumed_connection, resumed = self.open_stream(
+            "/api/service-logs?profile=local&service=im-api-server&tail=2&after="
+            + quote(cursor)
+        )
+        _, fourth = self.read_sse(resumed, "log")
+        self.assertEqual(fourth["line"], "four")
+
+        new_path = _service_log_path(
+            self.workspace, "local", "im-api-server", new_id
+        )
+        new_path.parent.mkdir(parents=True, exist_ok=True)
+        new_path.write_text("new-container-line\n", encoding="utf-8")
+        switched_at = time.monotonic()
+        publish(new_id)
+        _, switched = self.read_sse(resumed, "container")
+        self.assertEqual(switched["containerId"], new_id)
+        _, new_line = self.read_sse(resumed, "log")
+        self.assertEqual(new_line["line"], "new-container-line")
+        self.assertLess(time.monotonic() - switched_at, 3.0)
+        resumed_connection.close()
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from commands import PreparedCommand
 
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 RUNNER_STALE_SECONDS = 20.0
+TELEMETRY_INTERVALS = frozenset({1, 2, 5, 10, 30})
 REBUILD_PHASE_PATTERN = re.compile(
     r"^\[REBUILD\] Phase (\d+)/(\d+): (.+)$"
 )
@@ -116,6 +117,18 @@ class JobManager:
         self.runner_id: str | None = None
         self.runner_last_seen = 0.0
         self.runner_capabilities: dict[str, Any] = {}
+        self.telemetry: dict[str, Any] = {}
+        self.telemetry_sequence = 0
+        self.telemetry_condition = threading.Condition(threading.RLock())
+        self.settings_path = (
+            self.workspace
+            / "build"
+            / "runtime"
+            / "deploy-console"
+            / "settings"
+            / "settings.json"
+        )
+        self.console_settings = self._load_settings()
         self._load_history()
 
     def submit(self, command: PreparedCommand) -> Job:
@@ -239,6 +252,7 @@ class JobManager:
         status: str,
         build_id: str | None = None,
         artifacts: list[dict[str, Any]] | None = None,
+        execution: dict[str, Any] | None = None,
     ) -> Job | None:
         job = self._claimed_job(job_id, runner_id)
         if job is None:
@@ -255,6 +269,8 @@ class JobManager:
                 job.build_id = build_id[:160]
             if artifacts:
                 job.artifacts = artifacts[:50]
+            if execution:
+                job.execution.update(_safe_execution_result(execution))
             _finish_execution(job)
             message = f"[CONSOLE] Task finished: {job.status} (exit {job.exit_code})"
             job.append(message)
@@ -306,6 +322,106 @@ class JobManager:
                 "capabilities": self.runner_capabilities if online else {},
             }
 
+    def settings(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self.console_settings)
+
+    def update_settings(self, *, telemetry_interval_seconds: int) -> dict[str, Any]:
+        if telemetry_interval_seconds not in TELEMETRY_INTERVALS:
+            raise ValueError("telemetryIntervalSeconds 仅允许 1、2、5、10 或 30。")
+        with self.lock:
+            self.console_settings = {
+                "telemetryIntervalSeconds": telemetry_interval_seconds,
+            }
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.settings_path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps(self.console_settings, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(self.settings_path)
+            return dict(self.console_settings)
+
+    def update_telemetry(
+        self, runner_id: str, telemetry: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.heartbeat(runner_id, telemetry.get("capabilities"))
+        with self.telemetry_condition:
+            self.telemetry = dict(telemetry)
+            self.telemetry_sequence += 1
+            self.telemetry_condition.notify_all()
+        return self.settings()
+
+    def telemetry_snapshot(self, profile: str) -> dict[str, Any]:
+        with self.telemetry_condition:
+            telemetry = dict(self.telemetry)
+            sequence = self.telemetry_sequence
+        containers_by_profile = telemetry.get("containers", {})
+        containers = (
+            containers_by_profile.get(profile, [])
+            if isinstance(containers_by_profile, dict)
+            else []
+        )
+        metrics = telemetry.get("metrics", {})
+        metric_rows = metrics.get("containers", []) if isinstance(metrics, dict) else []
+        container_ids = {
+            str(item.get("id", ""))
+            for item in containers
+            if isinstance(item, dict)
+        }
+        filtered_metrics = [
+            item
+            for item in metric_rows
+            if isinstance(item, dict)
+            and (
+                str(item.get("id", "")) in container_ids
+                or any(
+                    str(item.get("id", "")).startswith(container_id)
+                    or container_id.startswith(str(item.get("id", "")))
+                    for container_id in container_ids
+                    if container_id
+                )
+            )
+        ]
+        sampled_at = telemetry.get("sampledAt")
+        return {
+            "sequence": sequence,
+            "profile": profile,
+            "sampledAt": sampled_at,
+            "receivedAt": telemetry.get("receivedAt"),
+            "docker": telemetry.get("docker", {}),
+            "host": telemetry.get("host", {}),
+            "storage": telemetry.get("storage", {}),
+            "containers": containers,
+            "metrics": {
+                "sampledAt": metrics.get("sampledAt") if isinstance(metrics, dict) else sampled_at,
+                "containers": filtered_metrics,
+            },
+            "runner": self.runner_status(),
+            "settings": self.settings(),
+        }
+
+    def telemetry_after(
+        self, profile: str, after: int, *, timeout: float = 5.0
+    ) -> dict[str, Any]:
+        with self.telemetry_condition:
+            if self.telemetry_sequence <= after:
+                self.telemetry_condition.wait(timeout=timeout)
+        return self.telemetry_snapshot(profile)
+
+    def service_container_id(self, profile: str, service: str) -> str | None:
+        snapshot = self.telemetry_snapshot(profile)
+        for container in snapshot.get("containers", []):
+            if (
+                isinstance(container, dict)
+                and container.get("service") == service
+                and container.get("state") == "running"
+            ):
+                value = str(container.get("id", "")).strip()
+                if value:
+                    return value
+        return None
+
     def events_after(
         self, job: Job, after: int, *, timeout: float = 15.0
     ) -> dict[str, Any]:
@@ -313,15 +429,49 @@ class JobManager:
         with job.condition:
             if job.sequence <= after and job.status not in TERMINAL_STATES:
                 job.condition.wait(timeout=timeout)
-            lines = [
-                {"sequence": sequence, "line": line}
-                for sequence, line in job.lines
-                if sequence > after
-            ]
+            sequence = job.sequence
+            status = job.status
+            memory_start = job.lines[0][0] if job.lines else sequence + 1
+            memory_lines = [
+                {"sequence": line_sequence, "line": line}
+                for line_sequence, line in job.lines
+                if line_sequence > after
+            ][:1000]
+        # The log file is authoritative. Reading a bounded page from disk keeps
+        # the complete history replayable after a console restart instead of
+        # exposing only the in-memory tail. Live readers remain on the deque so
+        # their latency does not grow with the total size of a long build log.
+        lines = (
+            memory_lines
+            if after >= memory_start - 1
+            else _read_log_page(job.log_path, after, limit=1000)
+        )
+        if not lines and sequence > after:
+            lines = memory_lines
+        if not lines and sequence <= after and status not in TERMINAL_STATES:
+            return {"lines": [], "job": job.public()}
+        with job.condition:
             return {"lines": lines, "job": job.public()}
 
     def shutdown(self) -> None:
         self.closed = True
+        with self.telemetry_condition:
+            self.telemetry_condition.notify_all()
+
+    def _load_settings(self) -> dict[str, Any]:
+        default = {"telemetryIntervalSeconds": 2}
+        if not self.settings_path.is_file():
+            return default
+        try:
+            payload = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return default
+        interval = payload.get("telemetryIntervalSeconds") if isinstance(payload, dict) else None
+        return (
+            {"telemetryIntervalSeconds": interval}
+            if interval in TELEMETRY_INTERVALS
+            else default
+        )
 
     def _claimed_job(self, job_id: str, runner_id: str) -> Job | None:
         job = self.get(job_id)
@@ -390,11 +540,11 @@ class JobManager:
                     execution=data.get("execution", {}) if isinstance(data.get("execution", {}), dict) else {},
                 )
                 if log_path.is_file():
-                    for line in deque(
-                        log_path.read_text(encoding="utf-8", errors="replace").splitlines(),
-                        maxlen=5000,
-                    ):
-                        job.append(line)
+                    with log_path.open(
+                        "r", encoding="utf-8", errors="replace"
+                    ) as log_stream:
+                        for line in log_stream:
+                            job.append(line)
                 self.jobs[job_id] = job
             except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
                 continue
@@ -412,6 +562,54 @@ class JobManager:
 
 def _valid_job_id(value: str) -> bool:
     return len(value) == 32 and all(character in "0123456789abcdef" for character in value)
+
+
+def _read_log_page(path: Path, after: int, *, limit: int) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            for sequence, line in enumerate(stream, start=1):
+                if sequence <= after:
+                    continue
+                rows.append(
+                    {"sequence": sequence, "line": line.rstrip("\r\n")}
+                )
+                if len(rows) >= max(1, min(limit, 5000)):
+                    break
+    except OSError:
+        return []
+    return rows
+
+
+def _safe_execution_result(value: dict[str, Any]) -> dict[str, Any]:
+    """Bound runner-supplied deployment evidence before persisting it."""
+    result: dict[str, Any] = {}
+    digests = value.get("imageDigests")
+    if isinstance(digests, dict):
+        cleaned_digests: dict[str, dict[str, str]] = {}
+        for phase in ("before", "after"):
+            entries = digests.get(phase)
+            if not isinstance(entries, dict):
+                continue
+            cleaned_digests[phase] = {
+                str(service)[:80]: str(digest)[:160]
+                for service, digest in list(entries.items())[:20]
+            }
+        result["imageDigests"] = cleaned_digests
+    rebuilt = value.get("rebuiltContainers")
+    if isinstance(rebuilt, list):
+        result["rebuiltContainers"] = [
+            {
+                "service": str(item.get("service", ""))[:80],
+                "before": str(item.get("before") or "")[:160],
+                "after": str(item.get("after") or "")[:160],
+            }
+            for item in rebuilt[:20]
+            if isinstance(item, dict)
+        ]
+    return result
 
 
 def _initial_execution(request: dict[str, Any]) -> dict[str, Any]:

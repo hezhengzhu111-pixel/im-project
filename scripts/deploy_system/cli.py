@@ -80,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     # dev command - Local development
     dev = sub.add_parser("dev", help="本地开发完整流程：启动中间件、初始化数据库、启动服务")
     dev.add_argument("--rebuild", action="store_true", help="强制重新构建")
+    dev.add_argument("--build", action="store_true", help="重新编译全部启用的应用服务镜像")
     dev.add_argument(
         "--services",
         nargs="+",
@@ -184,6 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["im-server", "im-api-server", "im-frontend", "im-admin-server", "im-spring-ai"],
     )
     remote_logs_parser.add_argument("--tail", type=int, default=200)
+    remote_logs_parser.add_argument("--follow", action="store_true", help="持续跟踪远程日志直到取消")
     remote_rollback_parser = remote_sub.add_parser("rollback", help="远程回滚不可变发布")
     remote_rollback_parser.add_argument("release_id")
     remote_rollback_parser.add_argument("--yes", action="store_true")
@@ -608,6 +610,7 @@ def _cmd_dev(
     *,
     rebuild: bool = False,
     rebuild_services: list[str] | None = None,
+    force_build: bool = False,
     no_ai: bool = False,
     assume_yes: bool = False,
     dry_run: bool = False,
@@ -650,7 +653,7 @@ def _cmd_dev(
         print("[DRY-RUN] Would run local development cycle:")
         print(f"  Profile: {ctx.profile}")
         print(f"  Services: {services}")
-        print(f"  Docker build: {ctx.docker_build or rebuild}")
+        print(f"  Docker build: {ctx.docker_build or rebuild or force_build}")
         print(f"  Include AI: {include_ai}")
         print(f"  Auto DB init: {ctx.auto_init_db}")
         print(f"  Auto migrate: {ctx.auto_migrate}")
@@ -746,7 +749,7 @@ def _cmd_dev(
     up_services(
         ctx.config,
         services,
-        build=ctx.docker_build or rebuild,
+        build=ctx.docker_build or rebuild or force_build,
         pull=ctx.docker_pull,
         force_recreate=rebuild,
         no_deps=False,
@@ -947,7 +950,12 @@ def _cmd_console(args) -> None:
         raise SystemExit(result.returncode)
     if command == "up":
         port = os.getenv("DEPLOY_CONSOLE_PORT", "8099")
-        _start_console_runner(state_dir, log_dir, port)
+        _start_console_runner(
+            state_dir,
+            log_dir,
+            port,
+            restart=bool(args.build),
+        )
         print(f"[CONSOLE] Ready at http://127.0.0.1:{port}/#token={access_token}")
         print(f"[CONSOLE] Token file: {relative(state_dir / 'console.token')}")
     elif command == "status":
@@ -1024,7 +1032,12 @@ def _console_runner_pid(state_dir: Path) -> int | None:
     return pid
 
 
-def _start_console_runner(state_dir: Path, log_dir: Path, port: str) -> None:
+def _start_console_runner(
+    state_dir: Path, log_dir: Path, port: str, *, restart: bool = False
+) -> None:
+    if restart and _console_runner_pid(state_dir):
+        print("[CONSOLE] Restarting host runner for the rebuilt console...")
+        _stop_console_runner(state_dir)
     if _console_runner_pid(state_dir):
         return
     runner_script = PROJECT_ROOT / "scripts" / "deploy_console_runner.py"
@@ -1189,6 +1202,7 @@ def main(argv: list[str] | None = None) -> None:
             ctx,
             rebuild=args.rebuild,
             rebuild_services=args.services,
+            force_build=args.build,
             no_ai=args.no_ai,
             assume_yes=args.yes,
             dry_run=args.dry_run,
@@ -1281,7 +1295,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.remote_command == "status":
             remote_status()
         elif args.remote_command == "logs":
-            remote_logs(args.service, tail=args.tail)
+            remote_logs(args.service, tail=args.tail, follow=args.follow)
         else:
             _require_yes(args, "Remote production mutation requires --yes.")
             if args.remote_command == "deploy":

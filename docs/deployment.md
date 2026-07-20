@@ -33,9 +33,24 @@ python scripts/imctl.py console up --build
 宿主白名单代理，再启动非 root 的 Web 容器。浏览器会打开带 URL fragment Token 的
 `http://127.0.0.1:8099`；fragment 不会发送到服务器，页面只将 Token 保存在当前 tab。
 
-页面支持 local/SIT/prod 部署，服务深度健康、资源指标、重启次数、镜像 digest，任务与
-服务实时日志，构建和发布门禁，数据库迁移/重置，备份校验/恢复，Android/Windows
+页面支持 local/SIT/prod 部署，服务深度健康、CPU/内存/网络/Block I/O、宿主与 Docker
+磁盘占用、重启次数、镜像 digest，任务与服务游标续传实时日志，构建和发布门禁，数据库迁移/重置，备份校验/恢复，Android/Windows
 打包下载，不可变生产发布/回滚以及单台 Linux 目标的白名单远程操作。
+
+首页采样频率可选 `1 / 2 / 5 / 10 / 30` 秒或暂停，默认 2 秒；Docker 存储统计独立缓存
+30 秒，不阻塞任务执行、服务日志或快速资源采样。LOCAL 完整部署默认复用现有镜像，
+需要重新编译全部启用应用服务时使用：
+
+```sh
+python scripts/imctl.py --profile local dev --build
+```
+
+SIT 始终重新构建 release，PROD 禁止现场编译并只允许不可变镜像。远程日志可持续跟踪，
+取消控制台任务会终止对应 SSH 进程树：
+
+```sh
+python scripts/imctl.py remote logs im-api-server --tail 200 --follow
+```
 
 ```sh
 python scripts/imctl.py console status

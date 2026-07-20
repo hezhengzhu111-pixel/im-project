@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -35,7 +35,12 @@ CONSOLE_APP = PROJECT_ROOT / "deploy" / "console" / "app"
 if str(CONSOLE_APP) not in sys.path:
     sys.path.insert(0, str(CONSOLE_APP))
 
-from commands import CommandValidationError, LOG_SERVICES, prepare_command  # noqa: E402
+from commands import (  # noqa: E402
+    APP_SERVICES,
+    CommandValidationError,
+    LOG_SERVICES,
+    prepare_command,
+)
 
 
 STATE_DIR = PROJECT_ROOT / "build" / "runtime" / "deploy-console"
@@ -47,7 +52,8 @@ STOP_FILE = STATE_DIR / "runner.stop"
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 POLL_SECONDS = 2.0
 HEARTBEAT_SECONDS = 5.0
-CAPABILITY_SECONDS = 15.0
+SLOW_CAPABILITY_SECONDS = 30.0
+METRIC_PERSIST_SECONDS = 15.0
 ACTION_TIMEOUTS = {
     "doctor": 15 * 60,
     "status": 10 * 60,
@@ -127,6 +133,7 @@ class ServiceLogManager:
     def __init__(self, docker: str | None) -> None:
         self.docker = docker
         self.processes: dict[tuple[str, str], tuple[str, subprocess.Popen[bytes], Any]] = {}
+        self.lock = threading.RLock()
 
     def refresh(self, containers: dict[str, list[dict[str, Any]]]) -> None:
         desired: dict[tuple[str, str], str] = {}
@@ -143,34 +150,43 @@ class ServiceLogManager:
                     ):
                         desired[(profile, service)] = container_id
 
-        for key, (container_id, process, stream) in list(self.processes.items()):
-            if desired.get(key) != container_id or process.poll() is not None:
-                _terminate_process_tree(process)
-                stream.close()
-                self.processes.pop(key, None)
+        with self.lock:
+            for key, (container_id, process, stream) in list(self.processes.items()):
+                if desired.get(key) != container_id or process.poll() is not None:
+                    _terminate_process_tree(process)
+                    stream.close()
+                    self.processes.pop(key, None)
 
-        for key, container_id in desired.items():
-            if key in self.processes:
-                continue
-            profile, service = key
-            path = LOG_DIR / "services" / profile / f"{service}.log"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            stream = path.open("ab", buffering=0)
-            process = subprocess.Popen(
-                [self.docker, "logs", "--follow", "--timestamps", "--tail", "200", container_id],
-                cwd=str(PROJECT_ROOT),
-                stdin=subprocess.DEVNULL,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                creationflags=CREATE_FLAGS,
-            )
-            self.processes[key] = (container_id, process, stream)
+            for key, container_id in desired.items():
+                if key in self.processes:
+                    continue
+                profile, service = key
+                path = LOG_DIR / "services" / profile / service / f"{container_id}.log"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                command = [self.docker, "logs", "--follow", "--timestamps"]
+                since = _resume_log_since(path)
+                if since:
+                    command.extend(["--since", since])
+                else:
+                    command.extend(["--tail", "200"])
+                command.append(container_id)
+                stream = path.open("ab", buffering=0)
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(PROJECT_ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    creationflags=CREATE_FLAGS,
+                )
+                self.processes[key] = (container_id, process, stream)
 
     def stop(self) -> None:
-        for _container_id, process, stream in self.processes.values():
-            _terminate_process_tree(process)
-            stream.close()
-        self.processes.clear()
+        with self.lock:
+            for _container_id, process, stream in self.processes.values():
+                _terminate_process_tree(process)
+                stream.close()
+            self.processes.clear()
 
 
 class HostRunner:
@@ -181,19 +197,35 @@ class HostRunner:
         self.docker = shutil.which("docker")
         self.log_manager = ServiceLogManager(self.docker)
         self.capabilities: dict[str, Any] = {}
-        self.last_capability_at = 0.0
+        self.capability_lock = threading.RLock()
+        self.telemetry_interval = 2.0
+        self.telemetry_thread: threading.Thread | None = None
+        self.storage_thread: threading.Thread | None = None
+        self.cached_tools: dict[str, Any] = {}
+        self.cached_secrets: dict[str, Any] = {}
+        self.cached_storage: dict[str, Any] = {}
+        self.last_slow_capability_at = 0.0
+        self.last_metric_persist_at = 0.0
 
     def run(self) -> int:
         _log(f"Runner {self.runner_id} started for {self.api.base_url}")
+        self.telemetry_thread = threading.Thread(
+            target=self._telemetry_loop,
+            name="deploy-console-telemetry",
+            daemon=True,
+        )
+        self.telemetry_thread.start()
+        self.storage_thread = threading.Thread(
+            target=self._storage_loop,
+            name="deploy-console-storage",
+            daemon=True,
+        )
+        self.storage_thread.start()
         while not self.stopping.is_set() and not STOP_FILE.exists():
-            now = time.monotonic()
-            if now - self.last_capability_at >= CAPABILITY_SECONDS:
-                self.capabilities = self._collect_capabilities()
-                self.last_capability_at = now
             try:
                 self.api.post(
                     "/api/runner/heartbeat",
-                    {"runnerId": self.runner_id, "capabilities": self.capabilities},
+                    {"runnerId": self.runner_id},
                 )
                 claimed = self.api.post(
                     "/api/runner/claim", {"runnerId": self.runner_id}
@@ -204,6 +236,11 @@ class HostRunner:
             except RunnerAPIError as exc:
                 _log(f"Control plane unavailable: {exc}")
             self.stopping.wait(POLL_SECONDS)
+        self.stopping.set()
+        if self.telemetry_thread is not None:
+            self.telemetry_thread.join(timeout=35)
+        if self.storage_thread is not None:
+            self.storage_thread.join(timeout=35)
         self.log_manager.stop()
         _log("Runner stopped.")
         return 0
@@ -230,6 +267,11 @@ class HostRunner:
         argv = list(prepared.argv)
         display = subprocess.list2cmdline(argv)
         timeout = ACTION_TIMEOUTS.get(prepared.action, 4 * 60 * 60)
+        before_deploy = (
+            self._application_snapshot(prepared.profile)
+            if prepared.action == "deploy"
+            else {}
+        )
         self._post_logs(job_id, [f"[RUNNER] Starting {prepared.action} for {prepared.profile}."], display)
         try:
             process = subprocess.Popen(
@@ -262,7 +304,7 @@ class HostRunner:
 
         while True:
             try:
-                line = output.get(timeout=0.2)
+                line = output.get(timeout=0.1)
                 if line is not None:
                     batch.append(line)
             except queue.Empty:
@@ -303,7 +345,7 @@ class HostRunner:
                 try:
                     self.api.post(
                         "/api/runner/heartbeat",
-                        {"runnerId": self.runner_id, "capabilities": self.capabilities},
+                        {"runnerId": self.runner_id},
                     )
                 except RunnerAPIError:
                     pass
@@ -321,7 +363,38 @@ class HostRunner:
             exit_code = 130
         else:
             status = "succeeded" if exit_code == 0 else "failed"
-        self._complete(job_id, exit_code, status, started_at=started_wall)
+        execution: dict[str, Any] | None = None
+        if prepared.action == "deploy":
+            after_deploy = self._application_snapshot(prepared.profile, refresh=True)
+            execution = {
+                "imageDigests": {
+                    "before": {
+                        service: item.get("imageDigest", "")
+                        for service, item in before_deploy.items()
+                    },
+                    "after": {
+                        service: item.get("imageDigest", "")
+                        for service, item in after_deploy.items()
+                    },
+                },
+                "rebuiltContainers": [
+                    {
+                        "service": service,
+                        "before": before_deploy.get(service, {}).get("containerId"),
+                        "after": after_deploy.get(service, {}).get("containerId"),
+                    }
+                    for service in sorted(set(before_deploy) | set(after_deploy))
+                    if before_deploy.get(service, {}).get("containerId")
+                    != after_deploy.get(service, {}).get("containerId")
+                ],
+            }
+        self._complete(
+            job_id,
+            exit_code,
+            status,
+            started_at=started_wall,
+            execution=execution,
+        )
 
     def _finish_invalid(self, job_id: str, message: str) -> None:
         self._post_logs(job_id, [f"[RUNNER] Request rejected: {message}"])
@@ -355,6 +428,7 @@ class HostRunner:
         status: str,
         *,
         started_at: float | None = None,
+        execution: dict[str, Any] | None = None,
     ) -> None:
         payload = {
             "runnerId": self.runner_id,
@@ -363,6 +437,8 @@ class HostRunner:
             "buildId": _latest_build_id(),
             "artifacts": _recent_artifacts(started_at) if started_at is not None else [],
         }
+        if execution:
+            payload["execution"] = execution
         for attempt in range(5):
             try:
                 self.api.post(f"/api/runner/jobs/{job_id}/complete", payload)
@@ -372,18 +448,54 @@ class HostRunner:
                     _log(f"Could not complete job {job_id}: {exc}")
                 self.stopping.wait(min(2**attempt, 8))
 
+    def _application_snapshot(
+        self, profile: str, *, refresh: bool = False
+    ) -> dict[str, dict[str, str]]:
+        if refresh:
+            docker_info = _docker_info(self.docker)
+            by_profile = (
+                _containers(self.docker)
+                if docker_info.get("reachable")
+                else {name: [] for name in ("local", "sit", "prod")}
+            )
+            self.log_manager.refresh(by_profile)
+        else:
+            with self.capability_lock:
+                by_profile = self.capabilities.get("containers", {})
+        snapshot: dict[str, dict[str, str]] = {}
+        items = by_profile.get(profile, []) if isinstance(by_profile, dict) else []
+        for item in items:
+            if not isinstance(item, dict) or item.get("service") not in APP_SERVICES:
+                continue
+            snapshot[str(item["service"])] = {
+                "containerId": str(item.get("id", "")),
+                "imageDigest": str(item.get("imageDigest", "")),
+            }
+        return snapshot
+
     def _collect_capabilities(self) -> dict[str, Any]:
         docker_info = _docker_info(self.docker)
         containers = _containers(self.docker) if docker_info["reachable"] else {profile: [] for profile in ("local", "sit", "prod")}
-        metrics = _metrics(self.docker, containers) if docker_info["reachable"] else {"sampledAt": _now(), "containers": []}
-        _persist_metrics(metrics)
+        # Start following newly created containers before the more expensive stats
+        # sample so a rebuild cannot leave service logs frozen behind telemetry.
         self.log_manager.refresh(containers)
-        tools = _tool_inventory()
-        secrets = _secret_readiness()
+        metrics = _metrics(self.docker, containers) if docker_info["reachable"] else {"sampledAt": _now(), "containers": []}
+        now = time.monotonic()
+        if now - self.last_metric_persist_at >= METRIC_PERSIST_SECONDS:
+            _persist_metrics(metrics)
+            self.last_metric_persist_at = now
+        if now - self.last_slow_capability_at >= SLOW_CAPABILITY_SECONDS:
+            self.cached_tools = _tool_inventory()
+            self.cached_secrets = _secret_readiness()
+            self.last_slow_capability_at = now
+        tools = self.cached_tools
+        secrets = self.cached_secrets
         checks = {
             "hostRunner": {"status": "pass", "detail": "Authenticated host runner is online."},
             "docker": {"status": "pass" if docker_info["reachable"] else "fail", "detail": docker_info.get("version", "unavailable")},
             "python": {"status": "pass", "detail": sys.version.split()[0]},
+            "androidToolchain": {"status": "pass" if tools["androidReady"] else "not-ready", "detail": "Flutter, Android SDK and NDK are required."},
+            "desktopToolchain": {"status": "pass" if tools["desktopReady"] else "not-ready", "detail": "Flutter, Visual Studio, Inno Setup and signtool are required."},
             "androidPackage": {"status": "pass" if tools["androidReady"] and secrets["androidSigning"] else "not-ready", "detail": "Android toolchain and signing secret required."},
             "desktopPackage": {"status": "pass" if tools["desktopReady"] and secrets["windowsSigning"] else "not-ready", "detail": "Visual Studio, Inno Setup and Windows signing secret required."},
             "productionBackup": {"status": "pass" if secrets["backupEncryption"] else "not-ready", "detail": "Backup encryption secret required."},
@@ -391,15 +503,63 @@ class HostRunner:
         }
         return {
             "sampledAt": _now(),
-            "host": {"hostname": socket.gethostname(), "platform": sys.platform},
+            "host": {
+                "hostname": socket.gethostname(),
+                "platform": sys.platform,
+                "workspaceDisk": _workspace_disk(),
+            },
             "git": {"commit": _git_commit()},
             "docker": docker_info,
             "containers": containers,
             "metrics": metrics,
+            "storage": self.cached_storage,
             "tools": tools,
             "secrets": secrets,
             "readiness": checks,
         }
+
+    def _telemetry_loop(self) -> None:
+        while not self.stopping.is_set() and not STOP_FILE.exists():
+            started = time.monotonic()
+            try:
+                capabilities = self._collect_capabilities()
+                with self.capability_lock:
+                    self.capabilities = capabilities
+                response = self.api.post(
+                    "/api/runner/telemetry",
+                    {
+                        "runnerId": self.runner_id,
+                        "telemetry": {
+                            "sampledAt": capabilities.get("sampledAt", _now()),
+                            "docker": capabilities.get("docker", {}),
+                            "host": capabilities.get("host", {}),
+                            "storage": capabilities.get("storage", {}),
+                            "containers": capabilities.get("containers", {}),
+                            "metrics": capabilities.get("metrics", {}),
+                            "capabilities": capabilities,
+                        },
+                    },
+                    timeout=30,
+                )
+                settings = response.get("settings", {})
+                interval = settings.get("telemetryIntervalSeconds") if isinstance(settings, dict) else None
+                if interval in {1, 2, 5, 10, 30}:
+                    self.telemetry_interval = float(interval)
+            except Exception as exc:  # keep monitoring alive after transient host-tool failures
+                _log(f"Telemetry update failed: {exc}")
+            elapsed = time.monotonic() - started
+            self.stopping.wait(max(0.05, self.telemetry_interval - elapsed))
+
+    def _storage_loop(self) -> None:
+        """Collect slow Docker disk usage without delaying live telemetry."""
+        while not self.stopping.is_set() and not STOP_FILE.exists():
+            try:
+                storage = _docker_storage(self.docker)
+                with self.capability_lock:
+                    self.cached_storage = storage
+            except Exception as exc:  # keep the fast telemetry loop independent
+                _log(f"Docker storage update failed: {exc}")
+            self.stopping.wait(SLOW_CAPABILITY_SECONDS)
 
 
 def _read_output(process: subprocess.Popen[str], target: queue.Queue[str | None]) -> None:
@@ -415,6 +575,42 @@ def _read_output(process: subprocess.Popen[str], target: queue.Queue[str | None]
         target.put(None, timeout=1)
     except queue.Full:
         pass
+
+
+def _resume_log_since(path: Path) -> str | None:
+    if not path.is_file() or path.stat().st_size <= 0:
+        return None
+    try:
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 8192))
+            lines = stream.read().splitlines()
+        if not lines:
+            return None
+        token = lines[-1].decode("utf-8", errors="replace").split(" ", 1)[0]
+        match = re.fullmatch(
+            r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})",
+            token,
+        )
+        if match is None:
+            return None
+        fraction = (match.group(2) or "")[:9].ljust(9, "0")
+        nanoseconds = int(fraction) + 1
+        suffix = match.group(3)
+        normalized = match.group(1) + ("+00:00" if suffix == "Z" else suffix)
+        resumed = datetime.fromisoformat(normalized)
+        if nanoseconds >= 1_000_000_000:
+            resumed += timedelta(seconds=1)
+            nanoseconds = 0
+        timestamp = resumed.isoformat(timespec="seconds")
+        if suffix == "Z":
+            timestamp = timestamp.replace("+00:00", "Z")
+        if nanoseconds:
+            zone = "Z" if timestamp.endswith("Z") else timestamp[-6:]
+            base = timestamp[:-1] if timestamp.endswith("Z") else timestamp[:-6]
+            timestamp = f"{base}.{nanoseconds:09d}{zone}"
+        return timestamp
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def _terminate_process_tree(process: subprocess.Popen[Any]) -> None:
@@ -552,9 +748,110 @@ def _metrics(docker: str | None, containers: dict[str, list[dict[str, Any]]]) ->
                 "network": str(raw.get("NetIO", "")),
                 "block": str(raw.get("BlockIO", "")),
                 "pids": str(raw.get("PIDs", "")),
+                "cpuPercentValue": _percent_value(raw.get("CPUPerc")),
+                "memoryUsageBytes": _pair_bytes(raw.get("MemUsage"))[0],
+                "memoryLimitBytes": _pair_bytes(raw.get("MemUsage"))[1],
+                "memoryPercentValue": _percent_value(raw.get("MemPerc")),
+                "networkRxBytes": _pair_bytes(raw.get("NetIO"))[0],
+                "networkTxBytes": _pair_bytes(raw.get("NetIO"))[1],
+                "blockReadBytes": _pair_bytes(raw.get("BlockIO"))[0],
+                "blockWriteBytes": _pair_bytes(raw.get("BlockIO"))[1],
+                "pidsValue": _integer_value(raw.get("PIDs")),
             }
         )
     return {"sampledAt": _now(), "containers": samples}
+
+
+def _percent_value(value: object) -> float | None:
+    try:
+        return float(str(value).strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
+def _integer_value(value: object) -> int | None:
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return None
+
+
+def _pair_bytes(value: object) -> tuple[int | None, int | None]:
+    left, separator, right = str(value or "").partition("/")
+    if not separator:
+        return _size_bytes(left), None
+    return _size_bytes(left), _size_bytes(right)
+
+
+def _size_bytes(value: object) -> int | None:
+    text = str(value or "").strip().replace(" ", "")
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGTPE]?i?B)", text, re.IGNORECASE)
+    if match is None:
+        return None
+    number = float(match.group(1))
+    unit = match.group(2).upper()
+    powers = {
+        "B": 0,
+        "KB": 1,
+        "KIB": 1,
+        "MB": 2,
+        "MIB": 2,
+        "GB": 3,
+        "GIB": 3,
+        "TB": 4,
+        "TIB": 4,
+        "PB": 5,
+        "PIB": 5,
+        "EB": 6,
+        "EIB": 6,
+    }
+    base = 1024 if "I" in unit else 1000
+    return int(number * (base ** powers[unit]))
+
+
+def _workspace_disk() -> dict[str, Any]:
+    usage = shutil.disk_usage(PROJECT_ROOT)
+    used = usage.total - usage.free
+    return {
+        "path": str(PROJECT_ROOT.drive or PROJECT_ROOT),
+        "totalBytes": usage.total,
+        "usedBytes": used,
+        "freeBytes": usage.free,
+        "usedPercent": round((used / usage.total) * 100, 2) if usage.total else 0.0,
+    }
+
+
+def _docker_storage(docker: str | None) -> dict[str, Any]:
+    if not docker:
+        return {"sampledAt": _now(), "items": []}
+    try:
+        result = _run(
+            [docker, "system", "df", "--format", "{{json .}}"],
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"sampledAt": _now(), "items": []}
+    items: list[dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        size_text = str(raw.get("Size", ""))
+        reclaimable_text = str(raw.get("Reclaimable", ""))
+        reclaimable_size = reclaimable_text.split(" ", 1)[0]
+        items.append(
+            {
+                "type": str(raw.get("Type", "")),
+                "totalCount": _integer_value(raw.get("TotalCount")),
+                "activeCount": _integer_value(raw.get("Active")),
+                "size": size_text,
+                "sizeBytes": _size_bytes(size_text),
+                "reclaimable": reclaimable_text,
+                "reclaimableBytes": _size_bytes(reclaimable_size),
+            }
+        )
+    return {"sampledAt": _now(), "items": items}
 
 
 def _deep_health(item: dict[str, Any]) -> dict[str, Any]:
@@ -695,6 +992,8 @@ def _child_environment() -> dict[str, str]:
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONUNBUFFERED"] = "1"
+    environment["BUILDKIT_PROGRESS"] = "plain"
+    environment["COMPOSE_PROGRESS"] = "plain"
     return environment
 
 

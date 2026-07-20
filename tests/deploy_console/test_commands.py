@@ -124,7 +124,50 @@ class CommandPolicyTests(unittest.TestCase):
                 "confirmation": "DEPLOY PROD",
             }
         )
-        self.assertEqual(command.argv[-2:], ("up", "--all"))
+        self.assertEqual(command.argv[-3:], ("up", "--all", "--no-build"))
+
+    def test_full_deploy_recompile_policy_is_profile_scoped(self) -> None:
+        local_fast = self.prepare(
+            {
+                "action": "deploy",
+                "profile": "local",
+                "options": {"rebuild": False, "recompile": False},
+            }
+        )
+        self.assertNotIn("--build", local_fast.argv)
+        local_build = self.prepare(
+            {
+                "action": "deploy",
+                "profile": "local",
+                "options": {"rebuild": False, "recompile": True},
+            }
+        )
+        self.assertEqual(local_build.argv[-2:], ("dev", "--build"))
+        with self.assertRaisesRegex(CommandValidationError, "SIT"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "sit",
+                    "options": {"recompile": False},
+                }
+            )
+        sit = self.prepare(
+            {
+                "action": "deploy",
+                "profile": "sit",
+                "options": {"recompile": True},
+            }
+        )
+        self.assertEqual(sit.argv[-1], "sit")
+        with self.assertRaisesRegex(CommandValidationError, "PROD"):
+            self.prepare(
+                {
+                    "action": "deploy",
+                    "profile": "prod",
+                    "options": {"recompile": True},
+                    "confirmation": "DEPLOY PROD",
+                }
+            )
 
     def test_database_reset_confirmation_is_profile_scoped(self) -> None:
         with self.assertRaisesRegex(CommandValidationError, "RESET SIT DATABASE"):
@@ -194,6 +237,21 @@ class CommandPolicyTests(unittest.TestCase):
         )
         self.assertIn("backup-123", restored.argv)
         self.assertIn("--yes", restored.argv)
+        remote_follow = self.prepare(
+            {
+                "action": "remote_logs",
+                "profile": "prod",
+                "options": {
+                    "service": "im-api-server",
+                    "tail": 321,
+                    "follow": True,
+                },
+            }
+        )
+        self.assertEqual(
+            remote_follow.argv[-6:],
+            ("remote", "logs", "im-api-server", "--tail", "321", "--follow"),
+        )
         with self.assertRaisesRegex(CommandValidationError, "不支持的请求字段"):
             self.prepare(
                 {

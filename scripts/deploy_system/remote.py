@@ -88,7 +88,7 @@ def remote_status() -> None:
     _run_ssh(target, command)
 
 
-def remote_logs(service: str, *, tail: int = 200) -> None:
+def remote_logs(service: str, *, tail: int = 200, follow: bool = False) -> None:
     if service not in SERVICES:
         raise SystemExit(f"Remote log service is not allowed: {service}")
     tail = max(1, min(int(tail), 5000))
@@ -96,7 +96,8 @@ def remote_logs(service: str, *, tail: int = 200) -> None:
     compose = f"{target['remoteDir'].rstrip('/')}/build/runtime/compose/docker-compose.remote.yml"
     command = (
         f"docker compose --project-name {shlex.quote(target['projectName'])} "
-        f"-f {shlex.quote(compose)} logs --no-color --tail {tail} {shlex.quote(service)}"
+        f"-f {shlex.quote(compose)} logs --no-color --tail {tail} "
+        f"{'--follow ' if follow else ''}{shlex.quote(service)}"
     )
     _run_ssh(target, command)
 

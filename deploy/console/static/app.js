@@ -8,12 +8,23 @@ const state = {
   operationsTab: "services",
   containers: [],
   metrics: new Map(),
+  telemetry: null,
+  telemetryStream: null,
+  telemetryCursor: 0,
+  telemetryInterval: 2,
+  telemetryPaused: false,
   selectedRebuild: new Set(),
   pendingAction: null,
   activeJob: null,
   activeStream: null,
   streamCursor: 0,
   lineCount: 0,
+  logDisplayPaused: false,
+  pendingLogLines: [],
+  serviceLogCursor: "",
+  readinessChecks: {},
+  backups: [],
+  releases: [],
   tokenPrompt: null,
   tokenResolver: null,
   restoredActiveJob: false,
@@ -83,6 +94,15 @@ const elements = {
   envFileSelect: byId("envFileSelect"),
   dockerState: byId("dockerState"),
   dockerVersion: byId("dockerVersion"),
+  runnerState: byId("runnerState"),
+  runnerSummary: byId("runnerSummary"),
+  workspaceDisk: byId("workspaceDisk"),
+  workspaceDiskSummary: byId("workspaceDiskSummary"),
+  telemetryState: byId("telemetryState"),
+  telemetrySummary: byId("telemetrySummary"),
+  telemetryInterval: byId("telemetryInterval"),
+  dockerStorage: byId("dockerStorage"),
+  storageSampledAt: byId("storageSampledAt"),
   containerCount: byId("containerCount"),
   healthyCount: byId("healthyCount"),
   queueCount: byId("queueCount"),
@@ -93,7 +113,8 @@ const elements = {
   refreshButton: byId("refreshButton"),
   refreshDelivery: byId("refreshDelivery"),
   primaryDeploy: byId("primaryDeploy"),
-  noBuildOption: byId("noBuildOption"),
+  recompileOption: byId("recompileOption"),
+  recompileHint: byId("recompileHint"),
   noAiOption: byId("noAiOption"),
   fullDeployPanel: byId("fullDeployPanel"),
   selectiveRebuildPanel: byId("selectiveRebuildPanel"),
@@ -123,6 +144,10 @@ const elements = {
   jobPhase: byId("jobPhase"),
   jobProgress: byId("jobProgress"),
   jobProgressBar: byId("jobProgressBar"),
+  taskResult: byId("taskResult"),
+  streamConnection: byId("streamConnection"),
+  autoScrollLog: byId("autoScrollLog"),
+  pauseLog: byId("pauseLog"),
   cancelJob: byId("cancelJob"),
   clearLog: byId("clearLog"),
   actionDialog: byId("actionDialog"),
@@ -253,12 +278,18 @@ function setProfile(profile) {
   elements.profileBadge.textContent = profile.toUpperCase() + " 运行状态";
   elements.primaryDeploy.textContent = "部署 " + profile.toUpperCase() + " 环境";
   elements.noAiOption.disabled = profile === "prod";
-  elements.noBuildOption.disabled = profile !== "prod";
+  elements.recompileOption.disabled = profile !== "local";
+  elements.recompileOption.checked = profile === "sit";
+  elements.recompileHint.textContent = profile === "local"
+    ? "LOCAL 默认复用已有镜像，可按需重新编译"
+    : profile === "sit"
+      ? "SIT 强制使用本次 release 构建"
+      : "PROD 禁止现场编译，只使用不可变发布镜像";
   if (profile === "prod") elements.noAiOption.checked = false;
-  if (profile !== "prod") elements.noBuildOption.checked = false;
   state.selectedRebuild.clear();
+  state.telemetryCursor = 0;
   renderRebuildServices();
-  refreshContainers();
+  restartTelemetryStream();
 }
 
 function renderCatalog() {
@@ -298,7 +329,18 @@ function openActionDialog(actionId, initialOptions) {
 }
 
 function buildDynamicFields(action) {
-  if (action.id === "restart") {
+  if (action.id === "deploy") {
+    const recompile = Boolean(state.pendingAction.initialOptions.recompile);
+    const notice = document.createElement("div");
+    notice.className = "notice info execution-plan-notice";
+    const compileScope = state.profile === "sit" || (state.profile === "local" && recompile)
+      ? "重新构建全部已启用应用镜像"
+      : state.profile === "prod"
+        ? "仅拉取并启动门禁通过的不可变镜像"
+        : "复用已有应用镜像";
+    notice.textContent = "执行计划：预检 → 中间件 → 数据库迁移 → " + compileScope + " → 健康检查。";
+    elements.dynamicFields.appendChild(notice);
+  } else if (action.id === "restart") {
     const wrapper = document.createElement("div");
     const title = document.createElement("span");
     title.textContent = "选择应用服务（不选则使用环境默认服务）";
@@ -324,16 +366,35 @@ function buildDynamicFields(action) {
     elements.dynamicFields.appendChild(textField("审计原因", "reason", "console"));
     elements.dynamicFields.appendChild(checkboxGroup([["test_key", "使用临时验收加密密钥", false]]));
   } else if (action.id === "backup_verify" || action.id === "backup_restore") {
-    elements.dynamicFields.appendChild(textField("备份 ID", "backup_id", ""));
+    elements.dynamicFields.appendChild(resourceChoiceField(
+      "备份 ID",
+      "backup_id",
+      state.backups.map((item) => item.id).filter(Boolean),
+    ));
     const checks = [["test_key", "使用临时验收加密密钥", false]];
     if (action.id === "backup_restore") checks.push(["no_safety_backup", "跳过恢复前安全备份", false]);
     elements.dynamicFields.appendChild(checkboxGroup(checks));
   } else if (["release_deploy", "release_rollback", "remote_deploy", "remote_rollback"].includes(action.id)) {
-    elements.dynamicFields.appendChild(textField("发布 ID", "release_id", ""));
+    elements.dynamicFields.appendChild(resourceChoiceField(
+      "发布 ID",
+      "release_id",
+      state.releases.map((item) => item.id).filter(Boolean),
+    ));
   } else if (action.id === "remote_logs") {
     elements.dynamicFields.appendChild(selectField("服务", "service", state.catalog.services || [], "im-api-server", labelForService));
     elements.dynamicFields.appendChild(numberField("日志行数", "tail", 200, 1, 5000));
+    elements.dynamicFields.appendChild(checkboxGroup([["follow", "持续跟踪，使用取消任务停止", true]]));
   }
+}
+
+function resourceChoiceField(labelText, name, choices) {
+  if (choices.length) return selectField(labelText, name, choices, choices[0]);
+  const field = selectField(labelText, name, [], "");
+  const select = field.querySelector("select");
+  select.add(new Option("暂无记录，请先创建", "", true, true));
+  select.disabled = true;
+  select.dataset.resourceEmpty = "true";
+  return field;
 }
 
 function checkboxGroup(items, services) {
@@ -450,6 +511,7 @@ function renderRebuildServices() {
     for (const service of services) {
       const label = document.createElement("label");
       label.className = "rebuild-card";
+      label.dataset.rebuildCard = service.id;
       label.classList.toggle("selected", state.selectedRebuild.has(service.id));
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -465,6 +527,7 @@ function renderRebuildServices() {
       detail.textContent = [service.port ? "端口 " + service.port : "无宿主端口", "容器 " + service.id, dependencyCopy].join(" · ");
       copy.append(title, detail);
       const status = document.createElement("span");
+      status.dataset.role = "rebuild-status";
       const readiness = rebuildServiceReadiness(service.id);
       status.className = "rebuild-status " + readiness.className;
       status.textContent = readiness.label;
@@ -472,6 +535,17 @@ function renderRebuildServices() {
       elements.rebuildServiceGrid.appendChild(label);
     }
   }
+  updateRebuildSelection();
+}
+
+function updateRebuildServiceStatuses() {
+  elements.rebuildServiceGrid.querySelectorAll("[data-rebuild-card]").forEach((card) => {
+    const readiness = rebuildServiceReadiness(card.dataset.rebuildCard);
+    const status = card.querySelector('[data-role="rebuild-status"]');
+    if (!status) return;
+    status.className = "rebuild-status " + readiness.className;
+    status.textContent = readiness.label;
+  });
   updateRebuildSelection();
 }
 
@@ -605,43 +679,62 @@ async function streamJob(jobId, after) {
   const controller = new AbortController();
   state.activeStream = controller;
   state.streamCursor = after;
+  let retryDelay = 500;
   try {
     while (!controller.signal.aborted) {
-      const response = await api("/api/jobs/" + jobId + "/events?after=" + state.streamCursor, { signal: controller.signal });
-      if (!response.ok || !response.body) throw new Error("日志流连接失败 (" + response.status + ")");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const result = await reader.read();
-        if (result.done) break;
-        buffer += decoder.decode(result.value, { stream: true });
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() || "";
-        for (const frame of frames) handleEventFrame(frame);
+      try {
+        setStreamConnection("正在连接", "connecting");
+        const response = await api("/api/jobs/" + jobId + "/events?after=" + state.streamCursor, { signal: controller.signal });
+        if (!response.ok || !response.body) throw new Error("日志流连接失败 (" + response.status + ")");
+        setStreamConnection("实时", "live");
+        retryDelay = 500;
+        await consumeSse(response, handleEventFrame, controller.signal);
+        if (state.activeJob && ["succeeded", "failed", "cancelled", "interrupted"].includes(state.activeJob.status)) break;
+      } catch (error) {
+        if (error.name === "AbortError" || controller.signal.aborted) break;
+        setStreamConnection("断线续传", "retrying");
+        toast(error.message + "，正在续传", "error");
+        await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+        retryDelay = Math.min(5000, retryDelay * 2);
       }
-      if (state.activeJob && ["succeeded", "failed", "cancelled", "interrupted"].includes(state.activeJob.status)) break;
-      await new Promise((resolve) => window.setTimeout(resolve, 1000));
-    }
-  } catch (error) {
-    if (error.name !== "AbortError" && !controller.signal.aborted) {
-      toast(error.message + "，正在续传", "error");
-      await new Promise((resolve) => window.setTimeout(resolve, 1200));
-      if (state.activeStream === controller) return streamJob(jobId, state.streamCursor);
     }
   } finally {
-    if (state.activeStream === controller) state.activeStream = null;
+    if (state.activeStream === controller) {
+      state.activeStream = null;
+      setStreamConnection("已结束", "closed");
+    }
     refreshJobs();
-    refreshContainers();
+    refreshTelemetrySnapshot();
     refreshDeliveryCenter();
   }
+}
+
+async function consumeSse(response, onFrame, signal) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (!signal.aborted) {
+    const result = await reader.read();
+    buffer += decoder.decode(result.value || new Uint8Array(), { stream: !result.done });
+    const trailingCarriageReturn = buffer.endsWith("\r");
+    if (trailingCarriageReturn) buffer = buffer.slice(0, -1);
+    buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (trailingCarriageReturn) buffer += "\r";
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() || "";
+    for (const frame of frames) {
+      if (frame.trim()) onFrame(frame);
+    }
+    if (result.done) break;
+  }
+  if (buffer.trim()) onFrame(buffer);
 }
 
 function handleEventFrame(frame) {
   const parsed = parseEventFrame(frame);
   if (!parsed.payload) return;
   if (parsed.event === "log") {
-    appendLog(parsed.payload.line);
+    displayLogLine(parsed.payload.line);
     if (Number.isInteger(parsed.payload.sequence)) {
       state.streamCursor = Math.max(state.streamCursor, parsed.payload.sequence);
     }
@@ -653,22 +746,51 @@ function handleEventFrame(frame) {
 
 function parseEventFrame(frame) {
   let event = "message";
+  let id = "";
   let data = "";
   for (const line of frame.split("\n")) {
-    if (line.startsWith("event: ")) event = line.slice(7);
-    if (line.startsWith("data: ")) data += line.slice(6);
+    if (line.startsWith("event:")) event = line.slice(6).trimStart();
+    if (line.startsWith("id:")) id = line.slice(3).trimStart();
+    if (line.startsWith("data:")) data += line.slice(5).trimStart();
   }
   try {
-    return { event: event, payload: data ? JSON.parse(data) : null };
+    return { event: event, id: id, payload: data ? JSON.parse(data) : null };
   } catch (_) {
-    return { event: event, payload: null };
+    return { event: event, id: id, payload: null };
   }
+}
+
+function setStreamConnection(label, className) {
+  elements.streamConnection.textContent = label;
+  elements.streamConnection.className = "connection-state " + (className || "");
+}
+
+function displayLogLine(line) {
+  if (state.logDisplayPaused) {
+    state.pendingLogLines.push(line);
+    if (state.pendingLogLines.length > 1000) state.pendingLogLines.shift();
+    elements.pauseLog.textContent = "继续显示 (" + state.pendingLogLines.length + ")";
+    return;
+  }
+  appendLog(line);
 }
 
 function resetTerminal(title) {
   elements.terminalTitle.textContent = title;
   elements.terminalLines.replaceChildren();
+  elements.taskResult.replaceChildren();
+  elements.taskResult.classList.add("hidden");
   state.lineCount = 0;
+  state.pendingLogLines = [];
+  state.logDisplayPaused = false;
+  elements.pauseLog.textContent = "暂停显示";
+}
+
+function clearLogDisplay() {
+  elements.terminalLines.replaceChildren();
+  state.lineCount = 0;
+  state.pendingLogLines = [];
+  if (state.logDisplayPaused) elements.pauseLog.textContent = "继续显示";
 }
 
 function appendLog(line) {
@@ -687,7 +809,7 @@ function appendLog(line) {
   elements.terminalLines.appendChild(item);
   while (elements.terminalLines.children.length > 4000) elements.terminalLines.firstElementChild.remove();
   const body = elements.terminalLines.parentElement;
-  body.scrollTop = body.scrollHeight;
+  if (elements.autoScrollLog.checked) body.scrollTop = body.scrollHeight;
 }
 
 function updateJobState(job) {
@@ -702,6 +824,51 @@ function updateJobState(job) {
   elements.cancelJob.disabled = !["queued", "running"].includes(status);
   elements.taskBadge.textContent = status === "idle" ? "空闲" : status;
   elements.taskBadge.className = status;
+  renderTaskResult(job);
+  updateActionAvailability();
+}
+
+function renderTaskResult(job) {
+  const terminal = job && ["succeeded", "failed", "cancelled", "interrupted"].includes(job.status);
+  elements.taskResult.replaceChildren();
+  elements.taskResult.classList.toggle("hidden", !terminal);
+  if (!terminal) return;
+  const title = document.createElement("strong");
+  title.textContent = job.status === "succeeded" ? "任务已完成" : "任务未完成";
+  const summary = document.createElement("span");
+  summary.textContent = "退出码 " + (job.exitCode ?? "—") + (job.buildId ? " · Build " + job.buildId : "");
+  elements.taskResult.append(title, summary);
+  for (const artifact of job.artifacts || []) {
+    const item = document.createElement("span");
+    item.textContent = "产物：" + (artifact.name || artifact.path || "未命名") + (artifact.sha256 ? " · SHA-256 " + artifact.sha256.slice(0, 16) : "");
+    elements.taskResult.appendChild(item);
+  }
+  const execution = job.execution || {};
+  for (const rebuilt of execution.rebuiltContainers || []) {
+    const item = document.createElement("span");
+    const before = rebuilt.before ? String(rebuilt.before).slice(0, 12) : "未运行";
+    const after = rebuilt.after ? String(rebuilt.after).slice(0, 12) : "未运行";
+    item.textContent = "容器：" + labelForService(rebuilt.service) + " · " + before + " → " + after;
+    elements.taskResult.appendChild(item);
+  }
+  const digests = execution.imageDigests || {};
+  for (const [service, digest] of Object.entries(digests.after || {})) {
+    if (!digest) continue;
+    const before = (digests.before || {})[service] || "";
+    const item = document.createElement("span");
+    item.textContent = "镜像：" + labelForService(service) + " · "
+      + (before ? String(before).replace(/^sha256:/, "").slice(0, 12) : "无")
+      + " → " + String(digest).replace(/^sha256:/, "").slice(0, 12);
+    elements.taskResult.appendChild(item);
+  }
+  if (job.status !== "succeeded") {
+    const advice = document.createElement("span");
+    advice.className = "failure-advice";
+    advice.textContent = job.status === "cancelled"
+      ? "任务已取消；可检查已完成阶段后重新执行。"
+      : "请从最后一条失败日志开始检查依赖、端口、凭据或健康状态。";
+    elements.taskResult.appendChild(advice);
+  }
 }
 
 function openTaskDrawer() {
@@ -725,12 +892,13 @@ async function cancelActiveJob() {
   }
 }
 
-async function streamServiceLogs(service) {
+async function streamServiceLogs(service, tail = 300) {
   if (!(state.catalog.logServices || []).includes(service)) return;
   if (state.activeStream) state.activeStream.abort();
   const controller = new AbortController();
   state.activeStream = controller;
   state.activeJob = null;
+  state.serviceLogCursor = "";
   resetTerminal(labelForService(service) + " · " + state.profile.toUpperCase() + " · 实时日志");
   elements.jobStatus.textContent = "LIVE";
   elements.jobStatus.className = "state-badge running";
@@ -741,32 +909,43 @@ async function streamServiceLogs(service) {
   elements.taskBadge.textContent = "日志";
   elements.taskBadge.className = "running";
   openTaskDrawer();
+  let retryDelay = 500;
   while (!controller.signal.aborted) {
     try {
+      setStreamConnection("正在连接", "connecting");
       const response = await api(
-        "/api/service-logs?profile=" + encodeURIComponent(state.profile) + "&service=" + encodeURIComponent(service) + "&tail=300",
+        "/api/service-logs?profile=" + encodeURIComponent(state.profile)
+          + "&service=" + encodeURIComponent(service)
+          + "&tail=" + encodeURIComponent(tail)
+          + "&after=" + encodeURIComponent(state.serviceLogCursor),
         { signal: controller.signal },
       );
       if (!response.ok || !response.body) throw new Error("服务日志连接失败 (" + response.status + ")");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const result = await reader.read();
-        if (result.done) break;
-        buffer += decoder.decode(result.value, { stream: true });
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() || "";
-        for (const frame of frames) {
-          const parsed = parseEventFrame(frame);
-          if (parsed.event === "log") appendLog((parsed.payload && parsed.payload.line) || "");
+      setStreamConnection("实时", "live");
+      retryDelay = 500;
+      await consumeSse(response, (frame) => {
+        const parsed = parseEventFrame(frame);
+        if (parsed.event === "log" && parsed.payload) {
+          state.serviceLogCursor = parsed.payload.cursor || parsed.id || state.serviceLogCursor;
+          displayLogLine(parsed.payload.line || "");
+        } else if (parsed.event === "container") {
+          const containerId = parsed.payload && parsed.payload.containerId;
+          displayLogLine(containerId ? "[CONSOLE] 已切换日志容器：" + containerId.slice(0, 12) : "[CONSOLE] 等待服务容器启动…");
         }
-      }
+      }, controller.signal);
     } catch (error) {
-      if (error.name !== "AbortError") toast(error.message + "，正在重连", "error");
+      if (error.name !== "AbortError" && !controller.signal.aborted) {
+        setStreamConnection("断线重连", "retrying");
+        toast(error.message + "，正在重连", "error");
+      }
     }
-    if (!controller.signal.aborted) await new Promise((resolve) => window.setTimeout(resolve, 1200));
+    if (!controller.signal.aborted) {
+      await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(5000, retryDelay * 2);
+    }
   }
+  if (state.activeStream === controller) state.activeStream = null;
+  setStreamConnection("已结束", "closed");
 }
 
 function containerHealth(container) {
@@ -777,6 +956,125 @@ function containerHealth(container) {
     return { label: "complete", className: "healthy" };
   }
   return { label: container.state || "unknown", className: "failed" };
+}
+
+async function refreshTelemetrySnapshot() {
+  if (state.telemetryPaused) return;
+  try {
+    const payload = await apiJson("/api/telemetry?profile=" + encodeURIComponent(state.profile));
+    applyTelemetry(payload);
+  } catch (error) {
+    markTelemetryUnavailable(error.message);
+  }
+}
+
+function restartTelemetryStream() {
+  if (state.telemetryStream) state.telemetryStream.abort();
+  state.telemetryStream = null;
+  if (!state.catalog || state.telemetryPaused || document.hidden) return;
+  streamTelemetry(state.profile, state.telemetryCursor);
+}
+
+async function streamTelemetry(profile, after) {
+  if (state.telemetryStream) state.telemetryStream.abort();
+  const controller = new AbortController();
+  state.telemetryStream = controller;
+  let cursor = after || 0;
+  let retryDelay = 500;
+  while (!controller.signal.aborted && !state.telemetryPaused && !document.hidden && profile === state.profile) {
+    try {
+      const response = await api(
+        "/api/telemetry/events?profile=" + encodeURIComponent(profile) + "&after=" + cursor,
+        { signal: controller.signal },
+      );
+      if (!response.ok || !response.body) throw new Error("遥测连接失败 (" + response.status + ")");
+      retryDelay = 500;
+      await consumeSse(response, (frame) => {
+        const parsed = parseEventFrame(frame);
+        if (parsed.event === "telemetry" && parsed.payload) {
+          cursor = Number(parsed.payload.sequence) || cursor;
+          state.telemetryCursor = cursor;
+          applyTelemetry(parsed.payload);
+        }
+      }, controller.signal);
+    } catch (error) {
+      if (error.name === "AbortError" || controller.signal.aborted) break;
+      markTelemetryUnavailable("连接中断，正在恢复");
+      await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(5000, retryDelay * 2);
+    }
+  }
+  if (state.telemetryStream === controller) state.telemetryStream = null;
+}
+
+function applyTelemetry(payload) {
+  state.telemetry = payload;
+  state.containers = payload.containers || [];
+  state.metrics = new Map();
+  for (const sample of ((payload.metrics && payload.metrics.containers) || [])) {
+    state.metrics.set(sample.name, sample);
+    state.metrics.set(sample.id, sample);
+  }
+  const docker = payload.docker || {};
+  const runner = payload.runner || {};
+  const reachable = Boolean(docker.reachable);
+  elements.dockerState.className = "status-pill " + (reachable ? "healthy" : "failed");
+  elements.dockerState.querySelector("span:last-child").textContent = reachable ? "Docker 已连接" : "Docker 不可用";
+  elements.dockerVersion.textContent = docker.version || "—";
+  elements.runnerState.textContent = runner.online ? "在线" : "离线";
+  elements.runnerSummary.textContent = runner.online ? "宿主白名单代理已连接" : "未收到宿主心跳";
+  const disk = (payload.host && payload.host.workspaceDisk) || {};
+  elements.workspaceDisk.textContent = disk.totalBytes ? formatBytes(disk.freeBytes) : "—";
+  elements.workspaceDiskSummary.textContent = disk.totalBytes
+    ? "剩余 · 已用 " + formatBytes(disk.usedBytes) + " / " + formatBytes(disk.totalBytes)
+    : "等待采样";
+  renderTelemetryFreshness();
+  renderDockerStorage(payload.storage || {});
+  renderContainers();
+}
+
+function renderTelemetryFreshness() {
+  const sampledAt = state.telemetry && state.telemetry.sampledAt;
+  const age = sampledAt ? Math.max(0, (Date.now() - new Date(sampledAt).getTime()) / 1000) : Infinity;
+  const delayed = age > Math.max(3, state.telemetryInterval * 3);
+  elements.telemetryState.textContent = state.telemetryPaused ? "已暂停" : delayed ? "延迟" : "实时";
+  elements.telemetryState.className = delayed && !state.telemetryPaused ? "failed-text" : "";
+  elements.telemetrySummary.textContent = Number.isFinite(age)
+    ? formatDateTimeWithSeconds(sampledAt) + " · " + age.toFixed(1) + " 秒前"
+    : "尚未收到指标";
+}
+
+function markTelemetryUnavailable(message) {
+  elements.telemetryState.textContent = state.telemetryPaused ? "已暂停" : "离线";
+  elements.telemetryState.className = "failed-text";
+  elements.telemetrySummary.textContent = message || "遥测不可用";
+}
+
+function renderDockerStorage(storage) {
+  const items = storage.items || [];
+  elements.storageSampledAt.textContent = storage.sampledAt
+    ? "存储采样：" + formatDateTimeWithSeconds(storage.sampledAt) + "（独立缓存 30 秒）"
+    : "镜像、容器、Volume 与 Build Cache";
+  elements.dockerStorage.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "暂无 Docker 存储数据";
+    elements.dockerStorage.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const card = document.createElement("article");
+    card.className = "storage-card";
+    const label = document.createElement("small");
+    label.textContent = item.type || "Unknown";
+    const size = document.createElement("strong");
+    size.textContent = item.size || formatBytes(item.sizeBytes);
+    const detail = document.createElement("span");
+    detail.textContent = "活动 " + (item.activeCount ?? "—") + " / " + (item.totalCount ?? "—") + " · 可回收 " + (item.reclaimable || formatBytes(item.reclaimableBytes));
+    card.append(label, size, detail);
+    elements.dockerStorage.appendChild(card);
+  }
 }
 
 async function refreshHealth() {
@@ -795,14 +1093,7 @@ async function refreshHealth() {
 }
 
 async function refreshContainers() {
-  try {
-    const payload = await apiJson("/api/containers?profile=" + encodeURIComponent(state.profile));
-    state.containers = payload.containers || [];
-    renderContainers();
-  } catch (error) {
-    state.containers = [];
-    renderContainers(error.message);
-  }
+  await refreshTelemetrySnapshot();
 }
 
 function renderContainers(errorMessage) {
@@ -813,47 +1104,74 @@ function renderContainers(errorMessage) {
   elements.containerSummary.textContent = containers.length ? state.profile.toUpperCase() + " 已发现 " + containers.length + " 个容器" : "当前环境未运行";
   elements.healthSummary.textContent = containers.length ? healthy + "/" + containers.length + " 正常" : "等待部署";
   for (const root of document.querySelectorAll("[data-service-list]")) {
-    root.replaceChildren();
     if (errorMessage || !containers.length) {
+      root.replaceChildren();
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = errorMessage || state.profile.toUpperCase() + " 尚未运行任何容器";
       root.appendChild(empty);
       continue;
     }
-    for (const container of containers) {
-      const row = document.createElement("div");
-      row.className = "service-row";
-      const copy = document.createElement("div");
-      copy.className = "service-name";
-      const title = document.createElement("strong");
-      title.textContent = labelForService(container.service || container.name);
-      const name = document.createElement("small");
-      name.textContent = container.name || container.id || "—";
-      copy.append(title, name);
+    root.querySelectorAll(".empty-state").forEach((node) => node.remove());
+    const existing = new Map(Array.from(root.querySelectorAll("[data-container-id]")).map((node) => [node.dataset.containerId, node]));
+    const sorted = [...containers].sort((left, right) => {
+      const leftHealthy = containerHealth(left).className === "healthy" ? 1 : 0;
+      const rightHealthy = containerHealth(right).className === "healthy" ? 1 : 0;
+      return leftHealthy - rightHealthy || String(left.service).localeCompare(String(right.service));
+    });
+    for (const container of sorted) {
+      const key = container.id || container.name;
+      let row = existing.get(key);
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "service-row telemetry-row";
+        row.dataset.containerId = key;
+        const copy = document.createElement("div");
+        copy.className = "service-name";
+        const title = document.createElement("strong");
+        title.dataset.role = "title";
+        const name = document.createElement("small");
+        name.dataset.role = "name";
+        copy.append(title, name);
+        const meta = document.createElement("span");
+        meta.className = "service-meta telemetry-meta";
+        meta.dataset.role = "meta";
+        const status = document.createElement("span");
+        status.dataset.role = "status";
+        row.append(copy, meta, status);
+        if ((state.catalog.logServices || []).includes(container.service)) {
+          row.tabIndex = 0;
+          row.title = "打开实时日志";
+          row.addEventListener("click", () => streamServiceLogs(container.service, 300));
+          row.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") streamServiceLogs(container.service, 300);
+          });
+        }
+      }
+      row.querySelector('[data-role="title"]').textContent = labelForService(container.service || container.name);
+      row.querySelector('[data-role="name"]').textContent = container.name || container.id || "—";
       const metric = state.metrics.get(container.name) || state.metrics.get(container.id);
-      const meta = document.createElement("span");
-      meta.className = "service-meta";
-      const usage = metric ? [metric.cpu, metric.memory].filter(Boolean).join(" · ") : "";
+      const usage = metric ? [
+        "CPU " + (metric.cpu || "—"),
+        "内存 " + (metric.memory || "—") + (metric.memoryPercent ? " (" + metric.memoryPercent + ")" : ""),
+        "网络 " + (metric.network || "—"),
+        "磁盘 I/O " + (metric.block || "—"),
+        "PID " + (metric.pids || "—"),
+      ].join(" · ") : "等待资源采样";
       const deep = container.deepHealth && container.deepHealth.status ? "deep:" + container.deepHealth.status : "";
-      meta.textContent = [container.ports || "", usage, deep, "restarts:" + (container.restartCount || 0)].filter(Boolean).join(" · ");
+      const latency = container.deepHealth && container.deepHealth.latencyMs != null ? container.deepHealth.latencyMs + "ms" : "";
+      const digest = container.imageDigest ? "digest:" + String(container.imageDigest).replace(/^sha256:/, "").slice(0, 12) : "";
+      row.querySelector('[data-role="meta"]').textContent = [container.ports || "", usage, deep, latency, "重启 " + (container.restartCount || 0), digest].filter(Boolean).join(" · ");
       const health = containerHealth(container);
-      const status = document.createElement("span");
+      const status = row.querySelector('[data-role="status"]');
       status.className = "service-state " + health.className;
       status.textContent = health.label;
-      row.append(copy, meta, status);
-      if ((state.catalog.logServices || []).includes(container.service)) {
-        row.tabIndex = 0;
-        row.title = "打开实时日志";
-        row.addEventListener("click", () => streamServiceLogs(container.service));
-        row.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" || event.key === " ") streamServiceLogs(container.service);
-        });
-      }
       root.appendChild(row);
+      existing.delete(key);
     }
+    existing.forEach((node) => node.remove());
   }
-  renderRebuildServices();
+  updateRebuildServiceStatuses();
 }
 
 async function refreshDeliveryCenter() {
@@ -864,19 +1182,14 @@ async function refreshDeliveryCenter() {
       apiJson("/api/reports"),
       apiJson("/api/backups"),
       apiJson("/api/releases"),
-      apiJson("/api/metrics"),
     ]);
     const readiness = results[0];
     const artifacts = results[1];
     const reports = results[2];
     const backups = results[3];
     const releases = results[4];
-    const metrics = results[5];
-    state.metrics = new Map();
-    for (const sample of metrics.containers || []) {
-      state.metrics.set(sample.name, sample);
-      state.metrics.set(sample.id, sample);
-    }
+    state.backups = backups.backups || [];
+    state.releases = releases.releases || [];
     renderReadiness(readiness.checks || {});
     renderResources(elements.artifactList, artifacts.artifacts || [], "暂无客户端产物", (item) => ({
       title: item.name,
@@ -884,7 +1197,7 @@ async function refreshDeliveryCenter() {
       detail: ((item.sha256 || "").slice(0, 16) || "无校验和") + " · " + (item.commit || "unknown"),
       download: item.downloadUrl,
     }));
-    renderResources(elements.backupList, backups.backups || [], "暂无数据库备份", (item) => ({
+    renderResources(elements.backupList, state.backups, "暂无数据库备份", (item) => ({
       title: item.id,
       meta: [formatBytes(item.size), item.encrypted ? "已加密" : "未加密", item.verified ? "已校验" : "未校验"].join(" · "),
       detail: item.createdAt || "—",
@@ -896,7 +1209,7 @@ async function refreshDeliveryCenter() {
       detail: "",
       download: item.downloadUrl,
     }));
-    renderResources(elements.releaseList, (releases.releases || []).filter((item) => item.id), "暂无发布记录", (item) => ({
+    renderResources(elements.releaseList, state.releases.filter((item) => item.id), "暂无发布记录", (item) => ({
       title: item.id,
       meta: (item.status || "unknown") + " · " + String(item.commit || "").slice(0, 12),
       detail: item.createdAt || item.deployedAt || "—",
@@ -908,6 +1221,7 @@ async function refreshDeliveryCenter() {
 }
 
 function renderReadiness(checks) {
+  state.readinessChecks = checks;
   const entries = Object.entries(checks);
   const ready = entries.length > 0 && entries.every((entry) => entry[1].status === "pass");
   elements.readinessState.textContent = ready ? "READY" : "NOT READY";
@@ -918,6 +1232,7 @@ function renderReadiness(checks) {
     empty.className = "empty-state";
     empty.textContent = "暂无就绪检查";
     elements.readinessList.appendChild(empty);
+    updateActionAvailability();
     return;
   }
   for (const entry of entries) {
@@ -932,6 +1247,45 @@ function renderReadiness(checks) {
     row.append(label, result);
     elements.readinessList.appendChild(row);
   }
+  updateActionAvailability();
+}
+
+function updateActionAvailability() {
+  const requirements = {
+    package_android: "androidToolchain",
+    package_desktop: "desktopToolchain",
+    remote_check: "remoteProduction",
+    remote_deploy: "remoteProduction",
+    remote_status: "remoteProduction",
+    remote_logs: "remoteProduction",
+    remote_rollback: "remoteProduction",
+  };
+  document.querySelectorAll("[data-action]").forEach((button) => {
+    const requirement = requirements[button.dataset.action];
+    let unavailable = false;
+    let reason = "";
+    if (requirement) {
+      const check = state.readinessChecks[requirement];
+      unavailable = !check || check.status !== "pass";
+      reason = check && check.detail ? check.detail : "缺少执行条件";
+    }
+    if (state.profile === "prod" && ["backup_create", "backup_verify", "backup_restore"].includes(button.dataset.action)) {
+      const check = state.readinessChecks.productionBackup;
+      unavailable = unavailable || !check || check.status !== "pass";
+      reason = check && check.detail ? check.detail : "缺少生产备份密钥";
+    }
+    if (["backup_verify", "backup_restore"].includes(button.dataset.action) && !state.backups.length) {
+      unavailable = true;
+      reason = "暂无可用备份，请先创建备份";
+    }
+    if (["release_deploy", "release_rollback", "remote_deploy", "remote_rollback"].includes(button.dataset.action) && !state.releases.length) {
+      unavailable = true;
+      reason = "暂无可用发布记录，请先准备发布";
+    }
+    const busy = state.activeJob && ["queued", "running"].includes(state.activeJob.status);
+    button.disabled = Boolean(unavailable || busy);
+    button.title = unavailable ? reason : busy ? "已有任务正在执行" : "";
+  });
 }
 
 function renderResources(root, items, emptyText, mapper) {
@@ -985,9 +1339,11 @@ async function downloadAuthenticated(url, name) {
 
 function formatBytes(value) {
   const bytes = Number(value) || 0;
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
-  return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  if (bytes <= 0) return "0 B";
+  const power = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const scaled = bytes / (1024 ** power);
+  return (power === 0 ? scaled.toFixed(0) : scaled.toFixed(1)) + " " + units[power];
 }
 
 async function refreshJobs() {
@@ -1090,6 +1446,21 @@ function formatDate(value) {
   }).format(date);
 }
 
+function formatDateTimeWithSeconds(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(date);
+}
+
 function duration(job) {
   if (!job.startedAt) return "—";
   const start = new Date(job.startedAt).getTime();
@@ -1132,15 +1503,16 @@ function wireEvents() {
   elements.profileSelect.addEventListener("change", () => setProfile(elements.profileSelect.value));
   elements.refreshButton.addEventListener("click", refreshAll);
   elements.refreshDelivery.addEventListener("click", refreshDeliveryCenter);
+  elements.telemetryInterval.addEventListener("change", updateTelemetryInterval);
   elements.taskToggle.addEventListener("click", openTaskDrawer);
   elements.closeDrawer.addEventListener("click", closeTaskDrawer);
   elements.drawerBackdrop.addEventListener("click", closeTaskDrawer);
   elements.cancelJob.addEventListener("click", cancelActiveJob);
-  elements.clearLog.addEventListener("click", () => resetTerminal("任务输出"));
+  elements.clearLog.addEventListener("click", clearLogDisplay);
+  elements.pauseLog.addEventListener("click", toggleLogDisplay);
   elements.primaryDeploy.addEventListener("click", () => {
-    const options = { rebuild: false };
-    if (state.profile === "prod") options.no_build = elements.noBuildOption.checked;
-    else options.no_ai = elements.noAiOption.checked;
+    const options = { rebuild: false, recompile: elements.recompileOption.checked };
+    if (state.profile !== "prod") options.no_ai = elements.noAiOption.checked;
     openActionDialog("deploy", options);
   });
   elements.rebuildServiceGrid.addEventListener("change", (event) => {
@@ -1171,7 +1543,7 @@ function wireEvents() {
     try {
       if (action.id === "logs") {
         elements.actionDialog.close();
-        await streamServiceLogs(options.service || "im-api-server");
+        void streamServiceLogs(options.service || "im-api-server", options.tail || 300);
       } else {
         await startAction(action.id, options, phrase);
         elements.actionDialog.close();
@@ -1214,15 +1586,68 @@ function wireEvents() {
       updateRebuildConfirmation();
     }
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (state.telemetryStream) state.telemetryStream.abort();
+    } else if (!state.telemetryPaused) {
+      refreshTelemetrySnapshot();
+      restartTelemetryStream();
+    }
+  });
+}
+
+function toggleLogDisplay() {
+  state.logDisplayPaused = !state.logDisplayPaused;
+  if (!state.logDisplayPaused) {
+    const pending = state.pendingLogLines.splice(0);
+    for (const line of pending) appendLog(line);
+  }
+  elements.pauseLog.textContent = state.logDisplayPaused ? "继续显示" : "暂停显示";
+}
+
+async function updateTelemetryInterval() {
+  const selected = elements.telemetryInterval.value;
+  if (selected === "pause") {
+    state.telemetryPaused = true;
+    if (state.telemetryStream) state.telemetryStream.abort();
+    state.telemetryStream = null;
+    renderTelemetryFreshness();
+    return;
+  }
+  const interval = Number(selected);
+  if (![1, 2, 5, 10, 30].includes(interval)) return;
+  try {
+    await apiJson("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ telemetryIntervalSeconds: interval }),
+    });
+    state.telemetryInterval = interval;
+    state.telemetryPaused = false;
+    localStorage.setItem("im-telemetry-interval", String(interval));
+    state.telemetryCursor = 0;
+    await refreshTelemetrySnapshot();
+    restartTelemetryStream();
+    toast("实时刷新频率已设为 " + interval + " 秒", "success");
+  } catch (error) {
+    toast(error.message, "error");
+    elements.telemetryInterval.value = String(state.telemetryInterval);
+  }
 }
 
 async function initialize() {
   wireEvents();
   try {
     state.catalog = await apiJson("/api/catalog");
+    const settings = await apiJson("/api/settings");
+    state.telemetryInterval = Number(settings.telemetryIntervalSeconds) || 2;
+    localStorage.setItem("im-telemetry-interval", String(state.telemetryInterval));
+    elements.telemetryInterval.value = String(state.telemetryInterval);
     renderCatalog();
     await refreshAll();
-    window.setInterval(() => Promise.allSettled([refreshContainers(), refreshJobs()]), 8000);
+    restartTelemetryStream();
+    window.setInterval(refreshJobs, 5000);
+    window.setInterval(renderTelemetryFreshness, 1000);
     window.setInterval(refreshHealth, 30000);
   } catch (error) {
     toast(error.message, "error");

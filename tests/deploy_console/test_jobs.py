@@ -123,7 +123,25 @@ class PersistentJobTests(unittest.TestCase):
             phase="running",
             progress=20,
         )
-        manager.complete(job.id, "runner-evidence", exit_code=0, status="succeeded")
+        manager.complete(
+            job.id,
+            "runner-evidence",
+            exit_code=0,
+            status="succeeded",
+            execution={
+                "imageDigests": {
+                    "before": {"im-api-server": "sha256:old"},
+                    "after": {"im-api-server": "sha256:new"},
+                },
+                "rebuiltContainers": [
+                    {
+                        "service": "im-api-server",
+                        "before": "old-container",
+                        "after": "new-container",
+                    }
+                ],
+            },
+        )
 
         restored = JobManager(workspace=self.workspace).get(job.id)
         evidence = restored.public()["execution"]
@@ -136,6 +154,67 @@ class PersistentJobTests(unittest.TestCase):
         self.assertIn("20260720_security.sql", evidence["sqlFiles"])
         self.assertEqual(evidence["finalHealth"]["im-mysql"]["status"], "ready")
         self.assertEqual(evidence["phases"][-1]["status"], "succeeded")
+        self.assertEqual(
+            evidence["imageDigests"]["after"]["im-api-server"], "sha256:new"
+        )
+        self.assertEqual(
+            evidence["rebuiltContainers"][0]["after"], "new-container"
+        )
+
+    def test_settings_and_telemetry_are_persistent_filtered_snapshots(self) -> None:
+        manager = JobManager(workspace=self.workspace)
+        with self.assertRaisesRegex(ValueError, "1、2、5、10 或 30"):
+            manager.update_settings(telemetry_interval_seconds=3)
+        manager.update_settings(telemetry_interval_seconds=5)
+        telemetry = {
+            "sampledAt": "2026-07-20T01:02:03+00:00",
+            "docker": {"reachable": True, "version": "test"},
+            "host": {"workspaceDisk": {"totalBytes": 100}},
+            "storage": {"items": [{"type": "Images", "sizeBytes": 10}]},
+            "containers": {
+                "local": [{"id": "abc123", "service": "im-api-server", "state": "running"}],
+                "sit": [{"id": "def456", "service": "im-api-server", "state": "running"}],
+                "prod": [],
+            },
+            "metrics": {
+                "sampledAt": "2026-07-20T01:02:03+00:00",
+                "containers": [
+                    {"id": "abc123", "cpuPercentValue": 1.5},
+                    {"id": "def456", "cpuPercentValue": 2.5},
+                ],
+            },
+            "capabilities": {"readiness": {}},
+        }
+        manager.update_telemetry("runner-telemetry", telemetry)
+        snapshot = manager.telemetry_snapshot("local")
+        self.assertEqual(snapshot["settings"]["telemetryIntervalSeconds"], 5)
+        self.assertEqual([item["id"] for item in snapshot["containers"]], ["abc123"])
+        self.assertEqual([item["id"] for item in snapshot["metrics"]["containers"]], ["abc123"])
+        restored = JobManager(workspace=self.workspace)
+        self.assertEqual(restored.settings()["telemetryIntervalSeconds"], 5)
+
+    def test_complete_history_is_replayed_in_bounded_pages(self) -> None:
+        manager = JobManager(workspace=self.workspace)
+        job = manager.submit(self.command())
+        manager.claim("runner-history")
+        expected = [f"line-{index:04d}" for index in range(5105)]
+        for offset in range(0, len(expected), 500):
+            manager.append_logs(
+                job.id,
+                "runner-history",
+                expected[offset : offset + 500],
+            )
+        manager.complete(job.id, "runner-history", exit_code=0, status="succeeded")
+        restored_manager = JobManager(workspace=self.workspace)
+        restored = restored_manager.get(job.id)
+        first = restored_manager.events_after(restored, 0)
+        second = restored_manager.events_after(restored, 1000)
+        sixth = restored_manager.events_after(restored, 5000)
+        self.assertEqual(len(first["lines"]), 1000)
+        self.assertEqual(first["lines"][0], {"sequence": 1, "line": "line-0000"})
+        self.assertEqual(second["lines"][0]["line"], "line-1000")
+        self.assertEqual(sixth["lines"][0]["line"], "line-5000")
+        self.assertEqual(sixth["lines"][-1]["line"], "[CONSOLE] Task finished: succeeded (exit 0)")
 
 
 if __name__ == "__main__":

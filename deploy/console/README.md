@@ -14,6 +14,7 @@ python scripts/imctl.py console up --build
 
 命令会自动生成两个独立 Token、检查 Python 依赖、隐藏启动宿主代理并打开带 fragment
 Token 的 <http://127.0.0.1:8099>。fragment 不会发送给服务器，Token 只存放在当前 tab。
+使用 `--build` 更新 Web 控制台时也会安全重启宿主 runner，避免前后端版本不一致。
 
 ```bash
 python scripts/imctl.py console status
@@ -35,7 +36,13 @@ Token 文件位于 `build/runtime/secrets/`，由启动命令创建，不应复�
 - 概览、部署、交付、运维四页任务工作台；当前任务以全局抽屉展示，切页不丢失日志和进度。
 - LOCAL 按服务定向重建，默认不选择任何服务，只清理和重建显式选中的 Compose 服务。
 - local、SIT、prod profile 部署、停止、状态、服务重启和深度健康检查。
-- 服务实时日志、CPU/内存指标、重启次数和镜像 digest。
+- 任务输出以不超过 100ms 的批次实时推送；任务 SSE 提供事件序号、5 秒心跳、断线退避
+  和按游标续传，完整历史从持久化日志分页回放。
+- 服务实时日志支持初始 tail、暂停显示、自动滚动、文件游标和容器切换；容器重建后自动
+  接管新容器日志，不重复回放已消费内容。
+- 首页按 `1 / 2 / 5 / 10 / 30` 秒采集 Docker Engine、宿主磁盘、Docker 存储以及每个容器
+  的 CPU、内存、网络、Block I/O、PID、重启次数、端口、镜像 digest 与深度健康延迟；
+  “暂停”只暂停当前页面，Docker 存储使用独立的 30 秒慢速缓存。
 - 完整构建、fast/full/SIT/release 门禁与 GO/NO-GO 报告。
 - Android 通用签名 APK、Windows 签名 Inno Setup EXE、元数据和登记下载。
 - 数据库检查、迁移、重置，以及加密备份、损坏检测、下载和受控恢复。
@@ -50,10 +57,27 @@ LOCAL 定向重建也可以通过 CLI 执行，服务必须显式给出；选择
 ```bash
 python scripts/imctl.py --profile local dev --rebuild --services im-frontend
 python scripts/imctl.py --profile local --yes dev --rebuild --services im-mysql im-api-server
+python scripts/imctl.py --profile local dev --build
+python scripts/imctl.py remote logs im-api-server --tail 200 --follow
 ```
 
 未选择的依赖不会被隐式重建；依赖缺失或不健康时，命令会在清理前失败并提示需要补选
 的服务。`all` 仅作为 CLI 的显式服务组使用。SIT 和 PROD 不开放定向重建。
+
+完整部署的编译策略与定向重建相互独立：LOCAL 默认快速复用现有镜像，可在页面勾选
+“重新编译应用服务”或使用 `dev --build`；SIT 始终重新生成本次 release 镜像；PROD
+拒绝现场编译，只启动门禁通过且 digest 固定的不可变发布镜像。
+
+## 实时接口
+
+- `GET /api/telemetry?profile=<profile>`：当前 Docker、宿主磁盘、存储和服务指标快照。
+- `GET /api/telemetry/events?profile=<profile>&after=<sequence>`：指标 SSE 增量流。
+- `GET/PUT /api/settings`：读取或设置全局采样间隔，只接受 `1/2/5/10/30`。
+- `GET /api/service-logs?...&tail=<n>&after=<cursor>`：服务日志 tail 与游标续传。
+- `GET /api/jobs/<id>/events?after=<sequence>`：任务日志与状态 SSE。
+
+上述 API 除 `/healthz` 外均需要控制台 Bearer Token；写接口还要求 localhost Origin 和
+同源请求标记。`POST /api/runner/telemetry` 只接受独立宿主代理 Token。
 
 ## 安全边界
 
