@@ -194,6 +194,21 @@
       </form>
     </dialog>
 
+    <dialog id="tokenDialog" class="modal token-modal" aria-labelledby="tokenTitle">
+      <form id="tokenForm">
+        <div class="modal-icon">⌁</div>
+        <p class="eyebrow">LOCAL AUTHENTICATION</p>
+        <h2 id="tokenTitle">连接部署控制台</h2>
+        <p class="modal-description">请输入 <code>imctl console up</code> 生成的访问令牌。令牌仅保存在当前浏览器会话中。</p>
+        <label class="token-label" for="tokenInput">访问令牌</label>
+        <input id="tokenInput" class="token-input" type="password" autocomplete="off" spellcheck="false" required minlength="32" aria-describedby="tokenError">
+        <p id="tokenError" class="token-error" role="alert"></p>
+        <div class="modal-buttons">
+          <button class="primary-button small" type="submit">验证并连接</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="toastRegion" class="toast-region" aria-live="polite"></div>
     <script src="/app.js" defer></script>
   </body>

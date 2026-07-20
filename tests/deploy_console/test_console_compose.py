@@ -14,6 +14,19 @@ COMPOSE = ROOT / "deploy" / "console" / "docker-compose.yml"
 
 
 class ConsoleComposeTests(unittest.TestCase):
+    def test_token_authentication_uses_an_in_page_dialog(self) -> None:
+        script = (ROOT / "deploy" / "console" / "static" / "app.js").read_text(
+            encoding="utf-8"
+        )
+        markup = (ROOT / "deploy" / "console" / "static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("window.prompt", script)
+        self.assertIn("requestAccessToken", script)
+        self.assertIn('id="tokenDialog"', markup)
+        self.assertIn('id="tokenInput"', markup)
+        self.assertIn('type="password"', markup)
+
     def test_rendered_compose_has_no_source_or_docker_socket_mount(self) -> None:
         docker = shutil.which("docker")
         self.assertIsNotNone(docker, "Docker is required for the deploy-console gate")

@@ -10,6 +10,8 @@ const state = {
   lineCount: 0,
   streamCursor: 0,
   metrics: new Map(),
+  tokenPrompt: null,
+  tokenResolver: null,
 };
 
 // `imctl console up` prints a localhost URL whose fragment contains the
@@ -63,6 +65,10 @@ const elements = {
   readinessState: byId("readinessState"),
   readinessList: byId("readinessList"),
   refreshDelivery: byId("refreshDelivery"),
+  tokenDialog: byId("tokenDialog"),
+  tokenForm: byId("tokenForm"),
+  tokenInput: byId("tokenInput"),
+  tokenError: byId("tokenError"),
 };
 
 const iconGlyphs = {
@@ -86,22 +92,32 @@ const iconGlyphs = {
   network: "⌘",
 };
 
-async function api(path, options = {}, allowPrompt = true) {
-  const headers = new Headers(options.headers || {});
-  const token = sessionStorage.getItem("im-deploy-token");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.method && options.method !== "GET") {
-    headers.set("X-Requested-With", "IM-Deploy-Console");
+function requestAccessToken(message) {
+  elements.tokenError.textContent = message;
+  if (!state.tokenPrompt) {
+    elements.tokenInput.value = "";
+    state.tokenPrompt = new Promise((resolve) => {
+      state.tokenResolver = resolve;
+    });
+    if (!elements.tokenDialog.open) elements.tokenDialog.showModal();
+    window.setTimeout(() => elements.tokenInput.focus(), 0);
   }
-  const response = await fetch(path, { ...options, headers });
-  if (response.status === 401 && allowPrompt) {
-    const supplied = window.prompt("请输入部署控制台访问令牌：");
-    if (supplied) {
-      sessionStorage.setItem("im-deploy-token", supplied);
-      return api(path, options, false);
+  return state.tokenPrompt;
+}
+
+async function api(path, options = {}) {
+  while (true) {
+    const headers = new Headers(options.headers || {});
+    const token = sessionStorage.getItem("im-deploy-token");
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (options.method && options.method !== "GET") {
+      headers.set("X-Requested-With", "IM-Deploy-Console");
     }
+    const response = await fetch(path, { ...options, headers });
+    if (response.status !== 401) return response;
+    sessionStorage.removeItem("im-deploy-token");
+    await requestAccessToken(token ? "访问令牌无效，请重新输入。" : "请输入访问令牌以连接控制台。");
   }
-  return response;
 }
 
 async function apiJson(path, options = {}) {
@@ -772,6 +788,22 @@ async function refreshAll() {
 }
 
 function wireEvents() {
+  elements.tokenDialog.addEventListener("cancel", (event) => event.preventDefault());
+  elements.tokenForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const supplied = elements.tokenInput.value.trim();
+    if (supplied.length < 32) {
+      elements.tokenError.textContent = "令牌格式无效，请输入完整访问令牌。";
+      elements.tokenInput.focus();
+      return;
+    }
+    sessionStorage.setItem("im-deploy-token", supplied);
+    elements.tokenDialog.close();
+    const resolve = state.tokenResolver;
+    state.tokenPrompt = null;
+    state.tokenResolver = null;
+    if (resolve) resolve(supplied);
+  });
   elements.profileTabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-profile]");
     if (button) setProfile(button.dataset.profile);
