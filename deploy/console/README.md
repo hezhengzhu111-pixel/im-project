@@ -34,6 +34,8 @@ Token 文件位于 `build/runtime/secrets/`，由启动命令创建，不应复�
 ## 能力
 
 - 概览、部署、交付、运维四页任务工作台；当前任务以全局抽屉展示，切页不丢失日志和进度。
+- 首页服务摘要使用健康环图和由服务元数据生成的分层依赖拓扑；Redis 分片默认聚合，节点
+  实时显示 CPU、内存与上游异常，点击可直接进入对应服务日志。
 - LOCAL 按服务定向重建，默认不选择任何服务，只清理和重建显式选中的 Compose 服务。
 - local、SIT、prod profile 部署、停止、状态、服务重启和深度健康检查。
 - 任务输出以不超过 100ms 的批次实时推送；任务 SSE 提供事件序号、5 秒心跳、断线退避
@@ -49,6 +51,8 @@ Token 文件位于 `build/runtime/secrets/`，由启动命令创建，不应复�
 - commit/门禁/digest/校验和绑定的不可变发布、历史和应用回滚。
 - 固定主机指纹、专用非 root 用户和命令白名单约束的单台 Linux 远程发布。
 - 串行队列、超时、取消、进程树终止、SSE 断线续传及重启后的历史日志回放。
+- 所有任务在入队时生成完整流水线；阶段和子任务只展示脚本上报的真实状态、可计数进度、
+  耗时与阶段日志，不使用超时时间估算百分比。失败与取消不会把未执行步骤伪装成已完成。
 - 报告、产物、备份、发布和 7 天资源指标中心。
 
 LOCAL 定向重建也可以通过 CLI 执行，服务必须显式给出；选择 MySQL 时还必须提供全局
@@ -75,6 +79,11 @@ python scripts/imctl.py remote logs im-api-server --tail 200 --follow
 - `GET/PUT /api/settings`：读取或设置全局采样间隔，只接受 `1/2/5/10/30`。
 - `GET /api/service-logs?...&tail=<n>&after=<cursor>`：服务日志 tail 与游标续传。
 - `GET /api/jobs/<id>/events?after=<sequence>`：任务日志与状态 SSE。
+- `POST /api/runner/jobs/<id>/progress`：宿主 runner 上报受模板和状态机约束的阶段/子任务事件。
+
+`/api/catalog` 的 `serviceTopology` 提供服务层级、逻辑分组和明确依赖；任务对象的
+`pipeline.stages[]` 保存阶段、子任务、真实进度与耗时。任务日志 SSE 的 `log` 事件携带
+`stageId`，历史回放使用同目录下的结构化 sidecar 索引恢复阶段过滤。
 
 上述 API 除 `/healthz` 外均需要控制台 Bearer Token；写接口还要求 localhost Origin 和
 同源请求标记。`POST /api/runner/telemetry` 只接受独立宿主代理 Token。

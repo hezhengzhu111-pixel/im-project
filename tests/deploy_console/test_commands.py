@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "deploy" / "console" / "app"
 sys.path.insert(0, str(APP_DIR))
 
-from commands import CommandValidationError, prepare_command  # noqa: E402
+from commands import CommandValidationError, prepare_command, public_catalog  # noqa: E402
 
 
 class CommandPolicyTests(unittest.TestCase):
@@ -35,6 +35,14 @@ class CommandPolicyTests(unittest.TestCase):
             workspace=self.workspace,
             python_executable="/usr/bin/python3",
         )
+
+    def test_catalog_exposes_explicit_service_topology(self) -> None:
+        topology = public_catalog()["serviceTopology"]
+        by_id = {item["id"]: item for item in topology}
+        self.assertEqual(by_id["im-frontend"]["dependsOn"], ["im-api-server"])
+        self.assertIn("im-mysql", by_id["im-api-server"]["dependsOn"])
+        self.assertEqual(by_id["im-redis-private-hot"]["group"], "im-redis-private-hot")
+        self.assertTrue(by_id["im-spring-ai"]["optional"])
 
     def test_local_deploy_uses_scene_command_and_fixed_flags(self) -> None:
         command = self.prepare(

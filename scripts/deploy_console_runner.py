@@ -54,6 +54,7 @@ POLL_SECONDS = 2.0
 HEARTBEAT_SECONDS = 5.0
 SLOW_CAPABILITY_SECONDS = 30.0
 METRIC_PERSIST_SECONDS = 15.0
+PROGRESS_PREFIX = "@@IMCTL_PROGRESS@@"
 ACTION_TIMEOUTS = {
     "doctor": 15 * 60,
     "status": 10 * 60,
@@ -272,7 +273,21 @@ class HostRunner:
             if prepared.action == "deploy"
             else {}
         )
-        self._post_logs(job_id, [f"[RUNNER] Starting {prepared.action} for {prepared.profile}."], display)
+        self._post_progress(
+            job_id,
+            {
+                "scope": "stage",
+                "id": "preflight",
+                "status": "running",
+                "detail": "宿主 runner 已领取任务。",
+            },
+        )
+        self._post_logs(
+            job_id,
+            [f"[RUNNER] Starting {prepared.action} for {prepared.profile}."],
+            display,
+            stage_id="preflight",
+        )
         try:
             process = subprocess.Popen(
                 argv,
@@ -298,28 +313,40 @@ class HostRunner:
         started_wall = time.time()
         last_control = 0.0
         last_heartbeat = 0.0
-        batch: list[str] = []
+        batch: list[dict[str, str | None]] = []
+        current_stage_id: str | None = "preflight"
         cancelled = False
         timed_out = False
 
         while True:
             try:
                 line = output.get(timeout=0.1)
-                if line is not None:
-                    batch.append(line)
+                pending = [] if line is None else [line]
             except queue.Empty:
-                pass
-            while len(batch) < 100:
+                pending = []
+            while len(pending) < 100:
                 try:
                     queued = output.get_nowait()
                 except queue.Empty:
                     break
                 if queued is not None:
-                    batch.append(queued)
+                    pending.append(queued)
+            for output_line in pending:
+                progress_event = _parse_progress_event(output_line)
+                if progress_event is not None:
+                    if batch:
+                        self._post_log_entries(job_id, batch)
+                        batch = []
+                    self._post_progress(job_id, progress_event)
+                    if progress_event.get("scope") == "stage":
+                        if progress_event.get("status") == "running":
+                            current_stage_id = str(progress_event.get("id"))
+                        elif progress_event.get("id") == current_stage_id:
+                            current_stage_id = None
+                    continue
+                batch.append({"line": output_line, "stageId": current_stage_id})
             if batch:
-                elapsed = max(1.0, time.monotonic() - started)
-                estimated = min(95, max(2, int((elapsed / max(timeout, 1)) * 90)))
-                self._post_logs(job_id, batch, phase="running", progress=estimated)
+                self._post_log_entries(job_id, batch)
                 batch = []
 
             now = time.monotonic()
@@ -406,10 +433,35 @@ class HostRunner:
         lines: list[str],
         command: str | None = None,
         *,
+        stage_id: str | None = None,
         phase: str | None = None,
         progress: int | None = None,
     ) -> None:
-        payload: dict[str, Any] = {"runnerId": self.runner_id, "lines": lines[:500]}
+        entries = [
+            {"line": line, "stageId": stage_id}
+            for line in lines[:500]
+        ]
+        self._post_log_entries(
+            job_id,
+            entries,
+            command=command,
+            phase=phase,
+            progress=progress,
+        )
+
+    def _post_log_entries(
+        self,
+        job_id: str,
+        entries: list[dict[str, str | None]],
+        *,
+        command: str | None = None,
+        phase: str | None = None,
+        progress: int | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "runnerId": self.runner_id,
+            "entries": entries[:500],
+        }
         if command:
             payload["command"] = command
         if phase:
@@ -420,6 +472,16 @@ class HostRunner:
             self.api.post(f"/api/runner/jobs/{job_id}/logs", payload, timeout=30)
         except RunnerAPIError as exc:
             _log(f"Could not upload logs for {job_id}: {exc}")
+
+    def _post_progress(self, job_id: str, event: dict[str, Any]) -> None:
+        try:
+            self.api.post(
+                f"/api/runner/jobs/{job_id}/progress",
+                {"runnerId": self.runner_id, "event": event},
+                timeout=30,
+            )
+        except RunnerAPIError as exc:
+            _log(f"Could not upload progress for {job_id}: {exc}")
 
     def _complete(
         self,
@@ -575,6 +637,16 @@ def _read_output(process: subprocess.Popen[str], target: queue.Queue[str | None]
         target.put(None, timeout=1)
     except queue.Full:
         pass
+
+
+def _parse_progress_event(line: str) -> dict[str, Any] | None:
+    if not line.startswith(PROGRESS_PREFIX):
+        return None
+    try:
+        payload = json.loads(line[len(PROGRESS_PREFIX) :])
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _resume_log_since(path: Path) -> str | None:
@@ -992,6 +1064,7 @@ def _child_environment() -> dict[str, str]:
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONUNBUFFERED"] = "1"
+    environment["IMCTL_STRUCTURED_PROGRESS"] = "1"
     environment["BUILDKIT_PROGRESS"] = "plain"
     environment["COMPOSE_PROGRESS"] = "plain"
     return environment

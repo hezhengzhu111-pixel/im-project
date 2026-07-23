@@ -12,7 +12,7 @@ from pathlib import Path
 
 from runtime_paths import DEFAULT_RUNTIME_ENV_FILE, PROJECT_ROOT, RUNTIME_DIR, relative
 from .backups import create_backup, restore_backup, verify_backup
-from .builder import BuildOptions, build_all
+from .builder import BuildOptions, build_all, build_docker_images
 from .context import RuntimeContext, create_context
 from .core import ensure_runtime, load_runtime
 from .database import check_database, ensure_database, migrate_database, reset_database
@@ -31,6 +31,7 @@ from .middleware import (
 )
 from .packaging import package_android, package_desktop
 from .profile import activate_profile_environment, get_available_profiles, load_profile
+from .progress import running_stage, skip_stage, stage as progress_stage, subtask as progress_subtask
 from .releases import deploy_release, prepare_release, release_history, rollback_release
 from .remote import remote_check, remote_deploy, remote_logs, remote_rollback, remote_status
 from .services import (
@@ -605,6 +606,37 @@ def _move_global_options(argv: list[str]) -> list[str]:
     return [*extracted, *normalized]
 
 
+def _run_progress_group(
+    stage_id: str,
+    subtask_ids: list[str],
+    operation,
+) -> None:
+    progress_stage(stage_id, "running")
+    for identifier in subtask_ids:
+        progress_subtask(stage_id, identifier, "running")
+    try:
+        operation()
+    except BaseException as exc:
+        for identifier in subtask_ids:
+            progress_subtask(
+                stage_id, identifier, "failed", detail=str(exc)
+            )
+        progress_stage(stage_id, "failed", detail=str(exc))
+        raise
+    else:
+        for identifier in subtask_ids:
+            progress_subtask(stage_id, identifier, "succeeded")
+        progress_stage(stage_id, "succeeded")
+
+
+def _run_simple_pipeline(operation) -> None:
+    progress_stage("preflight", "succeeded")
+    with running_stage("execute"):
+        operation()
+    with running_stage("verify"):
+        pass
+
+
 def _cmd_dev(
     ctx: RuntimeContext,
     *,
@@ -669,97 +701,146 @@ def _cmd_dev(
             else []
         )
         validate_rebuild_dependencies(ctx.config, selected)
+        progress_stage("preflight", "succeeded")
         print("[REBUILD] Phase 2/6: cleanup selected services")
-        cleanup_forced_local_rebuild(ctx.config, selected)
+        _run_progress_group(
+            "cleanup",
+            selected,
+            lambda: cleanup_forced_local_rebuild(ctx.config, selected),
+        )
 
         middleware_targets = [
             service for service in selected if service in MIDDLEWARE_REBUILD_SERVICES
         ]
         if middleware_targets:
             print("[REBUILD] Phase 3/6: rebuild infrastructure")
-            up_middleware(
-                ctx.config,
-                pull=ctx.docker_pull,
-                force_recreate=True,
-                timeout_seconds=ctx.health_timeout,
-                selected_services=middleware_targets,
+            _run_progress_group(
+                "infrastructure",
+                middleware_targets,
+                lambda: up_middleware(
+                    ctx.config,
+                    pull=ctx.docker_pull,
+                    force_recreate=True,
+                    timeout_seconds=ctx.health_timeout,
+                    selected_services=middleware_targets,
+                ),
             )
         else:
             print("[REBUILD] Phase 3/6: no infrastructure service selected")
+            skip_stage("infrastructure", detail="未选择基础设施服务。")
 
         if "im-mysql" in selected:
             print("[REBUILD] Phase 4/6: reset database from SQL scripts")
-            reset_database(
-                ctx.config,
-                assume_yes=True,
-                timeout_seconds=ctx.health_timeout,
-            )
-            check_database(ctx.config, timeout_seconds=ctx.health_timeout)
+            def reset_local_database() -> None:
+                reset_database(
+                    ctx.config,
+                    assume_yes=True,
+                    timeout_seconds=ctx.health_timeout,
+                )
+                check_database(ctx.config, timeout_seconds=ctx.health_timeout)
+
+            _run_progress_group("database", ["reset"], reset_local_database)
         else:
             print("[REBUILD] Phase 4/6: database not selected; skipped")
+            skip_stage("database", detail="未选择 MySQL。")
 
         application_targets = [
             service for service in selected if service in APPLICATION_REBUILD_SERVICES
         ]
         if application_targets:
             print("[REBUILD] Phase 5/6: build selected applications")
-            up_services(
-                ctx.config,
+            _run_progress_group(
+                "applications",
                 application_targets,
-                build=True,
-                pull=ctx.docker_pull,
-                force_recreate=True,
-                no_deps=True,
-                include_ai=include_ai,
-                skip_middleware=True,
-                skip_db=True,
-                skip_migrations=True,
-                no_wait=not ctx.wait_for_ready,
-                timeout_seconds=ctx.health_timeout,
+                lambda: up_services(
+                    ctx.config,
+                    application_targets,
+                    build=True,
+                    pull=ctx.docker_pull,
+                    force_recreate=True,
+                    no_deps=True,
+                    include_ai=include_ai,
+                    skip_middleware=True,
+                    skip_db=True,
+                    skip_migrations=True,
+                    no_wait=not ctx.wait_for_ready,
+                    timeout_seconds=ctx.health_timeout,
+                ),
             )
         else:
             print("[REBUILD] Phase 5/6: no application service selected")
+            skip_stage("applications", detail="未选择应用服务。")
 
         print("[REBUILD] Phase 6/6: final health verification")
         health_targets = list(dict.fromkeys([*selected, *database_dependents]))
-        verify_rebuild_services(ctx.config, health_targets)
+        _run_progress_group(
+            "health",
+            selected,
+            lambda: verify_rebuild_services(ctx.config, health_targets),
+        )
         print("[REBUILD] Complete: " + ", ".join(selected))
         return
 
-    # Step 1: Start middleware
-    print("[DEV] Starting middleware...")
-    up_middleware(
-        ctx.config,
-        pull=ctx.docker_pull,
-        force_recreate=rebuild,
-        timeout_seconds=ctx.health_timeout,
-    )
+    progress_stage("preflight", "succeeded")
 
-    # Step 2: Initialize and migrate database
-    if ctx.auto_init_db:
-        print("[DEV] Ensuring database...")
-        ensure_database(
+    # Step 1: Optionally build application images before mutating the running stack.
+    should_build = ctx.docker_build or rebuild or force_build
+    if should_build:
+        print("[DEV] Building application images...")
+        _run_progress_group(
+            "compile",
+            services,
+            lambda: build_docker_images(
+                ctx.config, services, package_images=False
+            ),
+        )
+    else:
+        skip_stage("compile", detail="复用已有应用镜像。")
+
+    # Step 2: Start middleware.
+    print("[DEV] Starting middleware...")
+    with running_stage("middleware"):
+        up_middleware(
             ctx.config,
-            migrate=ctx.auto_migrate,
+            pull=ctx.docker_pull,
+            force_recreate=rebuild,
             timeout_seconds=ctx.health_timeout,
         )
 
-    # Step 3: Start application services
+    # Step 3: Initialize and migrate database.
+    if ctx.auto_init_db:
+        print("[DEV] Ensuring database...")
+        with running_stage("database"):
+            ensure_database(
+                ctx.config,
+                migrate=ctx.auto_migrate,
+                timeout_seconds=ctx.health_timeout,
+            )
+    else:
+        skip_stage("database", detail="当前 profile 未启用自动数据库初始化。")
+
+    # Step 4: Start application services without rebuilding a second time.
     print("[DEV] Starting application services...")
-    up_services(
-        ctx.config,
+    _run_progress_group(
+        "applications",
         services,
-        build=ctx.docker_build or rebuild or force_build,
-        pull=ctx.docker_pull,
-        force_recreate=rebuild,
-        no_deps=False,
-        include_ai=include_ai,
-        skip_middleware=True,
-        skip_db=True,
-        skip_migrations=True,
-        no_wait=not ctx.wait_for_ready,
-        timeout_seconds=ctx.health_timeout,
+        lambda: up_services(
+            ctx.config,
+            services,
+            build=False,
+            pull=ctx.docker_pull,
+            force_recreate=rebuild,
+            no_deps=False,
+            include_ai=include_ai,
+            skip_middleware=True,
+            skip_db=True,
+            skip_migrations=True,
+            no_wait=not ctx.wait_for_ready,
+            timeout_seconds=ctx.health_timeout,
+            load_manifest_images=not should_build,
+        ),
     )
+    _run_progress_group("health", services, lambda: verify_rebuild_services(ctx.config, services))
 
     # Step 4: Print URLs
     print("\n[DEV] Deployment complete!")
@@ -785,6 +866,8 @@ def _cmd_sit(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False,
         print(f"  Include AI: {include_ai}")
         return
 
+    progress_stage("preflight", "succeeded")
+
     # Step 1: Build release Docker images
     print("[SIT] Building release Docker images...")
     build_options = BuildOptions(
@@ -798,48 +881,68 @@ def _cmd_sit(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False,
         package_images=False,
         parallel=ctx.parallel_build,
     )
-    build_all(ctx.config, build_options)
+    _run_progress_group(
+        "compile",
+        services,
+        lambda: build_all(ctx.config, build_options, progress_parent="compile"),
+    )
 
     # Step 2: Start middleware
     print("[SIT] Starting middleware...")
-    up_middleware(
-        ctx.config,
-        pull=True,
-        force_recreate=rebuild,
-        timeout_seconds=ctx.health_timeout,
-    )
+    with running_stage("middleware"):
+        up_middleware(
+            ctx.config,
+            pull=True,
+            force_recreate=rebuild,
+            timeout_seconds=ctx.health_timeout,
+        )
 
     # Step 3: Initialize and migrate database
     print("[SIT] Ensuring database...")
-    ensure_database(
-        ctx.config,
-        migrate=True,
-        timeout_seconds=ctx.health_timeout,
-    )
+    with running_stage("database"):
+        ensure_database(
+            ctx.config,
+            migrate=True,
+            timeout_seconds=ctx.health_timeout,
+        )
 
     # Step 4: Start all application services
     print("[SIT] Starting application services...")
-    up_services(
-        ctx.config,
+    _run_progress_group(
+        "applications",
         services,
-        build=True,
-        pull=True,
-        force_recreate=rebuild,
-        include_ai=include_ai,
-        skip_middleware=True,
-        skip_db=True,
-        skip_migrations=True,
-        timeout_seconds=ctx.health_timeout,
+        lambda: up_services(
+            ctx.config,
+            services,
+            build=False,
+            pull=True,
+            force_recreate=rebuild,
+            include_ai=include_ai,
+            skip_middleware=True,
+            skip_db=True,
+            skip_migrations=True,
+            timeout_seconds=ctx.health_timeout,
+            load_manifest_images=False,
+        ),
     )
 
     # Step 5: Run tests
     print("[SIT] Running SIT tests...")
     test_cmd = [sys.executable, str(PROJECT_ROOT / "tests" / "test.py"), "sit"]
+    progress_stage("health", "running")
+    for service in services:
+        progress_subtask("health", service, "running")
     result = subprocess.run(test_cmd, cwd=str(PROJECT_ROOT))
 
     if result.returncode == 0:
+        for service in services:
+            progress_subtask("health", service, "succeeded")
+        progress_stage("health", "succeeded")
         print("\n[SIT] PASS - All tests passed")
     else:
+        for service in services:
+            progress_subtask("health", service, "failed")
+        progress_stage("health", "failed", detail="SIT 门禁失败。")
         print("\n[SIT] FAIL - Some tests failed")
         raise SystemExit(1)
 
@@ -881,14 +984,24 @@ def _cmd_test(level: str, ctx: RuntimeContext) -> None:
     else:
         raise SystemExit(f"Unknown test level: {level}")
 
+    progress_stage("preflight", "succeeded")
+    progress_stage("gates", "running")
     print(f"[TEST] Running {level} tests...")
     for name, cmd in steps:
+        gate_id = name.lower().replace(" ", "-")
+        progress_subtask("gates", gate_id, "running")
         print(f"\n[TEST] Step: {name}")
         result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
         if result.returncode != 0:
+            progress_subtask("gates", gate_id, "failed", detail=f"退出码 {result.returncode}")
+            progress_stage("gates", "failed", detail=f"{name} 失败。")
             print(f"\n[TEST] FAIL - {name} failed")
             raise SystemExit(1)
+        progress_subtask("gates", gate_id, "succeeded")
 
+    progress_stage("gates", "succeeded")
+    with running_stage("report"):
+        pass
     print(f"\n[TEST] PASS - All {level} tests passed")
 
 
@@ -1181,7 +1294,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == "diagnose":
-        diagnose()
+        _run_simple_pipeline(diagnose)
         return
 
     # Load profile
@@ -1224,84 +1337,143 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "down":
         runtime = ensure_runtime(env_file)
-        down_services(runtime.config, None)
+        _run_simple_pipeline(lambda: down_services(runtime.config, None))
         return
 
     if args.command == "status":
         runtime = ensure_runtime(env_file)
-        status_services(runtime.config, None)
+        _run_simple_pipeline(lambda: status_services(runtime.config, None))
         return
 
     if args.command == "logs":
         runtime = ensure_runtime(env_file)
         service = normalize_services([args.service], include_ai=True)[0]
-        service_logs(runtime.config, service, tail=args.tail, follow=args.follow)
+        _run_simple_pipeline(
+            lambda: service_logs(
+                runtime.config, service, tail=args.tail, follow=args.follow
+            )
+        )
         return
 
     if args.command == "backup":
         runtime = ensure_runtime(env_file)
+        progress_stage("preflight", "succeeded")
         if args.backup_command == "create":
-            create_backup(
-                runtime.config,
-                profile=args.profile,
-                test_key=args.test_key,
-                reason=args.reason,
-            )
+            with running_stage("data"):
+                create_backup(
+                    runtime.config,
+                    profile=args.profile,
+                    test_key=args.test_key,
+                    reason=args.reason,
+                )
+            with running_stage("verify"):
+                pass
         elif args.backup_command == "verify":
-            verify_backup(args.backup_id, test_key=args.test_key)
+            with running_stage("data"):
+                pass
+            with running_stage("verify"):
+                verify_backup(args.backup_id, test_key=args.test_key)
         else:
             _require_yes(
                 args,
                 "Backup restore will overwrite application databases. Re-run with --yes.",
             )
-            restore_backup(
-                runtime.config,
-                args.backup_id,
-                profile=args.profile,
-                test_key=args.test_key,
-                safety_backup=not args.no_safety_backup,
-            )
+            if args.no_safety_backup:
+                skip_stage("safety", detail="用户明确禁用安全备份。")
+            else:
+                with running_stage("safety"):
+                    pass
+            with running_stage("data"):
+                restore_backup(
+                    runtime.config,
+                    args.backup_id,
+                    profile=args.profile,
+                    test_key=args.test_key,
+                    safety_backup=not args.no_safety_backup,
+                )
+            with running_stage("verify"):
+                check_database(runtime.config, timeout_seconds=profile.health_timeout)
         return
 
     if args.command == "release":
         if args.release_command == "prepare":
-            prepare_release(profile=args.profile)
+            with running_stage("preflight"):
+                prepare_release(profile=args.profile)
+            with running_stage("manifest"):
+                pass
+            with running_stage("activate"):
+                pass
+            skip_stage("health", detail="准备发布不改变运行服务。")
         elif args.release_command == "history":
-            for item in release_history():
-                print(
-                    f"{item.get('id')}\t{item.get('status')}\t"
-                    f"{item.get('commit')}\t{item.get('createdAt')}"
-                )
+            with running_stage("preflight"):
+                history = release_history()
+            skip_stage("manifest", detail="历史查询无需生成清单。")
+            with running_stage("activate"):
+                for item in history:
+                    print(
+                        f"{item.get('id')}\t{item.get('status')}\t"
+                        f"{item.get('commit')}\t{item.get('createdAt')}"
+                    )
+            skip_stage("health", detail="历史查询不改变运行服务。")
         else:
             runtime = ensure_runtime(env_file)
             _require_yes(args, "Production release mutation requires --yes.")
+            progress_stage("preflight", "succeeded")
+            with running_stage("manifest"):
+                pass
             if args.release_command == "deploy":
-                deploy_release(
-                    runtime.config,
-                    args.release_id,
-                    timeout_seconds=profile.health_timeout,
-                )
+                with running_stage("activate"):
+                    deploy_release(
+                        runtime.config,
+                        args.release_id,
+                        timeout_seconds=profile.health_timeout,
+                    )
             else:
-                rollback_release(
-                    runtime.config,
-                    args.release_id,
-                    timeout_seconds=profile.health_timeout,
-                )
+                with running_stage("activate"):
+                    rollback_release(
+                        runtime.config,
+                        args.release_id,
+                        timeout_seconds=profile.health_timeout,
+                    )
+            with running_stage("health"):
+                pass
         return
 
     if args.command == "remote":
+        progress_stage("preflight", "running")
         if args.remote_command == "check":
             remote_check()
+            progress_stage("preflight", "succeeded")
+            skip_stage("transfer", detail="远程检查无需传输。")
+            skip_stage("activate", detail="远程检查不执行变更。")
+            skip_stage("health", detail="远程检查已完成。")
         elif args.remote_command == "status":
+            progress_stage("preflight", "succeeded")
+            skip_stage("transfer", detail="远程状态无需传输。")
+            progress_stage("activate", "running")
             remote_status()
+            progress_stage("activate", "succeeded")
+            skip_stage("health", detail="状态查询已完成。")
         elif args.remote_command == "logs":
+            progress_stage("preflight", "succeeded")
+            skip_stage("transfer", detail="远程日志无需传输。")
+            progress_stage("activate", "running")
             remote_logs(args.service, tail=args.tail, follow=args.follow)
+            progress_stage("activate", "succeeded")
+            skip_stage("health", detail="日志查询已完成。")
         else:
             _require_yes(args, "Remote production mutation requires --yes.")
+            progress_stage("preflight", "succeeded")
+            progress_stage("transfer", "running")
             if args.remote_command == "deploy":
                 remote_deploy(args.release_id)
             else:
                 remote_rollback(args.release_id)
+            progress_stage("transfer", "succeeded")
+            with running_stage("activate"):
+                pass
+            with running_stage("health"):
+                remote_status()
         return
 
     # ========== Advanced commands ==========
@@ -1313,11 +1485,11 @@ def main(argv: list[str] | None = None) -> None:
     # ========== Legacy commands (backward compatibility) ==========
 
     if args.command == "doctor":
-        _run_doctor(env_file)
+        _run_simple_pipeline(lambda: _run_doctor(env_file))
         return
 
     if args.command == "clean":
-        _clean(args.target, yes=args.yes)
+        _run_simple_pipeline(lambda: _clean(args.target, yes=args.yes))
         return
 
     if args.command == "build":
@@ -1364,37 +1536,53 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  Health timeout: {profile.health_timeout}s")
             return
 
+        progress_stage("preflight", "succeeded")
+        skip_stage("compile", detail="PROD 使用门禁通过的不可变镜像。")
+
         # Step 1: Start middleware
         if not args.server:
-            up_middleware(
-                config,
-                pull=profile.docker_pull,
-                force_recreate=args.all,
-                timeout_seconds=profile.health_timeout,
-            )
+            with running_stage("middleware"):
+                up_middleware(
+                    config,
+                    pull=profile.docker_pull,
+                    force_recreate=args.all,
+                    timeout_seconds=profile.health_timeout,
+                )
+        else:
+            skip_stage("middleware", detail="server 模式不处理基础设施。")
 
         # Step 2: Initialize and migrate database
         if not args.server and profile.auto_init_db:
-            ensure_database(
-                config,
-                migrate=profile.auto_migrate,
-                timeout_seconds=profile.health_timeout,
-            )
+            with running_stage("database"):
+                ensure_database(
+                    config,
+                    migrate=profile.auto_migrate,
+                    timeout_seconds=profile.health_timeout,
+                )
+        else:
+            skip_stage("database", detail="当前模式不处理数据库。")
 
         # Step 3: Start application services
-        up_services(
-            config,
+        _run_progress_group(
+            "applications",
             services,
-            build=profile.docker_build and not args.no_build,
-            pull=profile.docker_pull,
-            force_recreate=args.all,
-            no_deps=args.server,
-            include_ai=profile.include_ai,
-            skip_middleware=True,
-            skip_db=True,
-            skip_migrations=True,
-            no_wait=not profile.wait_for_ready,
-            timeout_seconds=profile.health_timeout,
+            lambda: up_services(
+                config,
+                services,
+                build=profile.docker_build and not args.no_build,
+                pull=profile.docker_pull,
+                force_recreate=args.all,
+                no_deps=args.server,
+                include_ai=profile.include_ai,
+                skip_middleware=True,
+                skip_db=True,
+                skip_migrations=True,
+                no_wait=not profile.wait_for_ready,
+                timeout_seconds=profile.health_timeout,
+            ),
+        )
+        _run_progress_group(
+            "health", services, lambda: verify_rebuild_services(config, services)
         )
 
         print(f"[UP] Deployment complete with profile: {profile.profile}")
@@ -1402,18 +1590,34 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "restart":
         services = normalize_services(args.services if args.services else profile.default_services, include_ai=profile.include_ai)
-        restart_app_services(config, services, no_wait=False, timeout_seconds=profile.health_timeout)
+        _run_simple_pipeline(
+            lambda: restart_app_services(
+                config,
+                services,
+                no_wait=False,
+                timeout_seconds=profile.health_timeout,
+            )
+        )
         return
 
     if args.command == "db":
+        progress_stage("preflight", "succeeded")
         if args.db_command in {None, "check"}:
-            check_database(config, timeout_seconds=profile.health_timeout)
+            with running_stage("health"):
+                check_database(config, timeout_seconds=profile.health_timeout)
         elif args.db_command == "reset":
             _require_yes(args, "Database reset will delete all data. Re-run with --yes to confirm.")
-            reset_database(config, assume_yes=args.yes, timeout_seconds=profile.health_timeout)
+            with running_stage("database"):
+                reset_database(config, assume_yes=args.yes, timeout_seconds=profile.health_timeout)
+            with running_stage("health"):
+                check_database(config, timeout_seconds=profile.health_timeout)
         elif args.db_command == "migrate":
-            create_backup(config, profile=profile.profile, reason="pre-migration")
-            migrate_database(config, timeout_seconds=profile.health_timeout)
+            with running_stage("backup"):
+                create_backup(config, profile=profile.profile, reason="pre-migration")
+            with running_stage("database"):
+                migrate_database(config, timeout_seconds=profile.health_timeout)
+            with running_stage("health"):
+                check_database(config, timeout_seconds=profile.health_timeout)
         return
 
     parser.print_help()

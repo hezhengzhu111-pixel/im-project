@@ -61,7 +61,7 @@ class PersistentJobTests(unittest.TestCase):
         self.assertEqual(restored.status, "succeeded")
         self.assertEqual(restored.progress, 100)
         self.assertEqual(restored.build_id, "build-1")
-        self.assertEqual([line for _, line in restored.lines][-3:-1], ["first", "second"])
+        self.assertEqual([line for _, line, _stage in restored.lines][-3:-1], ["first", "second"])
         self.assertEqual(restored.operator, "unit-test")
 
     def test_queued_cancel_is_persisted(self) -> None:
@@ -71,6 +71,8 @@ class PersistentJobTests(unittest.TestCase):
         restored = JobManager(workspace=self.workspace).get(job.id)
         self.assertEqual(restored.status, "cancelled")
         self.assertTrue(restored.cancel_requested)
+        self.assertLess(restored.progress, 100)
+        self.assertEqual(restored.pipeline["completedSubtasks"], 0)
 
     def test_running_job_resumes_for_same_runner_and_interrupts_for_replacement(self) -> None:
         manager = JobManager(workspace=self.workspace)
@@ -211,10 +213,163 @@ class PersistentJobTests(unittest.TestCase):
         second = restored_manager.events_after(restored, 1000)
         sixth = restored_manager.events_after(restored, 5000)
         self.assertEqual(len(first["lines"]), 1000)
-        self.assertEqual(first["lines"][0], {"sequence": 1, "line": "line-0000"})
+        self.assertEqual(
+            first["lines"][0],
+            {"sequence": 1, "line": "line-0000", "stageId": None},
+        )
         self.assertEqual(second["lines"][0]["line"], "line-1000")
         self.assertEqual(sixth["lines"][0]["line"], "line-5000")
         self.assertEqual(sixth["lines"][-1]["line"], "[CONSOLE] Task finished: succeeded (exit 0)")
+
+    def test_pipeline_progress_and_stage_log_index_survive_restart(self) -> None:
+        manager = JobManager(workspace=self.workspace)
+        job = manager.submit(self.command("status"))
+        manager.claim("runner-pipeline")
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {"scope": "stage", "id": "preflight", "status": "succeeded"},
+        )
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {"scope": "stage", "id": "execute", "status": "running"},
+        )
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {
+                "scope": "subtask",
+                "parentId": "execute",
+                "id": "compose-ps",
+                "label": "Compose 状态",
+                "status": "running",
+                "progress": 25,
+            },
+        )
+        manager.append_logs(
+            job.id,
+            "runner-pipeline",
+            entries=[{"line": "scoped output", "stageId": "execute"}],
+        )
+        running = manager.get(job.id).public()
+        self.assertGreater(running["progress"], 0)
+        self.assertLess(running["progress"], 100)
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {
+                "scope": "subtask",
+                "parentId": "execute",
+                "id": "compose-ps",
+                "status": "succeeded",
+            },
+        )
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {"scope": "stage", "id": "execute", "status": "succeeded"},
+        )
+        manager.update_progress(
+            job.id,
+            "runner-pipeline",
+            {"scope": "stage", "id": "verify", "status": "succeeded"},
+        )
+        manager.complete(job.id, "runner-pipeline", exit_code=0, status="succeeded")
+
+        restored_manager = JobManager(workspace=self.workspace)
+        restored = restored_manager.get(job.id)
+        self.assertEqual(restored.progress, 100)
+        self.assertEqual(restored.pipeline["completedSubtasks"], restored.pipeline["totalSubtasks"])
+        replay = restored_manager.events_after(restored, 0)
+        scoped = next(item for item in replay["lines"] if item["line"] == "scoped output")
+        self.assertEqual(scoped["stageId"], "execute")
+
+    def test_pipeline_rejects_unknown_and_terminal_state_reversal(self) -> None:
+        manager = JobManager(workspace=self.workspace)
+        job = manager.submit(self.command("status"))
+        manager.claim("runner-policy")
+        with self.assertRaisesRegex(ValueError, "阶段未登记"):
+            manager.update_progress(
+                job.id,
+                "runner-policy",
+                {"scope": "stage", "id": "shell-injection", "status": "running"},
+            )
+        manager.update_progress(
+            job.id,
+            "runner-policy",
+            {"scope": "stage", "id": "preflight", "status": "succeeded"},
+        )
+        with self.assertRaisesRegex(ValueError, "不能改变状态"):
+            manager.update_progress(
+                job.id,
+                "runner-policy",
+                {"scope": "stage", "id": "preflight", "status": "running"},
+            )
+        manager.update_progress(
+            job.id,
+            "runner-policy",
+            {"scope": "stage", "id": "execute", "status": "running"},
+        )
+        with self.assertRaisesRegex(ValueError, "不能回到等待状态"):
+            manager.update_progress(
+                job.id,
+                "runner-policy",
+                {"scope": "stage", "id": "execute", "status": "pending"},
+            )
+        with self.assertRaisesRegex(ValueError, "至多 240"):
+            manager.update_progress(
+                job.id,
+                "runner-policy",
+                {
+                    "scope": "stage",
+                    "id": "execute",
+                    "status": "running",
+                    "detail": "x" * 241,
+                },
+            )
+
+    def test_deploy_pipeline_is_option_aware(self) -> None:
+        request = {
+            "action": "deploy",
+            "profile": "local",
+            "options": {"rebuild": False, "recompile": False},
+            "operator": "unit-test",
+            "reason": "pipeline-template",
+        }
+        command = PreparedCommand(
+            "deploy", "local", ("python", "imctl.py", "dev"), None, "host", request
+        )
+        manager = JobManager(workspace=self.workspace)
+        job = manager.submit(command)
+        pipeline = job.pipeline
+        stages = {stage["id"]: stage for stage in pipeline["stages"]}
+        self.assertEqual(stages["compile"]["status"], "skipped")
+        self.assertEqual(stages["compile"]["durationMs"], 0)
+        self.assertEqual(
+            [item["id"] for item in stages["applications"]["subtasks"]][:2],
+            ["im-server", "im-api-server"],
+        )
+        self.assertNotIn(
+            "im-spring-ai",
+            [item["id"] for item in stages["applications"]["subtasks"]],
+        )
+        manager.claim("runner-skip-timing")
+        manager.update_progress(
+            job.id,
+            "runner-skip-timing",
+            {
+                "scope": "stage",
+                "id": "compile",
+                "status": "skipped",
+                "detail": "复用镜像。",
+            },
+        )
+        compile_stage = next(
+            stage for stage in manager.get(job.id).pipeline["stages"]
+            if stage["id"] == "compile"
+        )
+        self.assertEqual(compile_stage["durationMs"], 0)
 
 
 if __name__ == "__main__":

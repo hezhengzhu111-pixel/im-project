@@ -19,6 +19,7 @@ from . import paths
 from .flutter_codegen import generate_flutter_core_code
 from .sync import sync_rust_source, sync_flutter_source, sync_spring_ai_source
 from .source_guard import check_source_pollution
+from .progress import stage as progress_stage, subtask as progress_subtask
 
 
 @dataclass(frozen=True)
@@ -352,7 +353,37 @@ def build_docker_images(config: DeploymentConfig, services: Sequence[str], *, pa
     )
 
 
-def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
+def build_all(
+    config: DeploymentConfig,
+    options: BuildOptions,
+    *,
+    progress_parent: str | None = None,
+) -> None:
+    labels = {
+        "preflight": "源码隔离与污染检查",
+        "components": "构建组件",
+        "rust": "Rust 服务",
+        "spring-ai": "Spring AI",
+        "flutter-web": "Flutter Web",
+        "flutter-desktop": "Flutter Desktop",
+        "docker": "Docker 镜像",
+        "manifest": "构建清单",
+    }
+
+    def report(identifier: str, status: str, *, detail: str | None = None) -> None:
+        if progress_parent:
+            progress_subtask(
+                progress_parent,
+                identifier,
+                status,
+                label=labels.get(identifier, identifier),
+                detail=detail,
+            )
+        else:
+            progress_stage(identifier, status, detail=detail)
+
+    active = "preflight"
+    report(active, "running")
     try:
         # Check for source pollution before build
         print("[BUILD] Checking for source pollution...")
@@ -373,6 +404,7 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
 
         # Sync source code to work directories
         _sync_sources(verbose=options.profile == "debug", skip_spring_ai=options.skip_spring_ai)
+        report("preflight", "succeeded")
 
         # Build tasks
         tasks: list[tuple[str, callable]] = []
@@ -380,6 +412,18 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
             tasks.append(("rust", lambda: build_rust(options.profile)))
         if not options.skip_spring_ai:
             tasks.append(("spring-ai", build_spring_ai))
+
+        component_ids = [name for name, _fn in tasks]
+        if not options.skip_web:
+            component_ids.append("flutter-web")
+        if not options.skip_desktop:
+            component_ids.append("flutter-desktop")
+        active = "components"
+        report(active, "running" if component_ids else "skipped")
+        for identifier in component_ids:
+            if progress_parent:
+                continue
+            progress_subtask("components", identifier, "running")
 
         if options.parallel and len(tasks) > 1:
             failures: list[str] = []
@@ -389,21 +433,53 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
                     name = futures[future]
                     try:
                         future.result()
+                        if not progress_parent:
+                            progress_subtask("components", name, "succeeded")
                     except Exception as exc:
+                        if not progress_parent:
+                            progress_subtask("components", name, "failed", detail=str(exc))
                         failures.append(f"{name}: {exc}")
             if failures:
                 fatal("Build failed:\n" + "\n".join(f"  - {item}" for item in failures))
         else:
-            for _name, fn in tasks:
-                fn()
+            for name, fn in tasks:
+                try:
+                    fn()
+                except BaseException as exc:
+                    if not progress_parent:
+                        progress_subtask("components", name, "failed", detail=str(exc))
+                    raise
+                else:
+                    if not progress_parent:
+                        progress_subtask("components", name, "succeeded")
 
         if not options.skip_web:
-            build_web(options.profile)
+            try:
+                build_web(options.profile)
+            except BaseException as exc:
+                if not progress_parent:
+                    progress_subtask("components", "flutter-web", "failed", detail=str(exc))
+                raise
+            else:
+                if not progress_parent:
+                    progress_subtask("components", "flutter-web", "succeeded")
 
         if not options.skip_desktop:
-            build_desktop(options.profile)
+            try:
+                build_desktop(options.profile)
+            except BaseException as exc:
+                if not progress_parent:
+                    progress_subtask("components", "flutter-desktop", "failed", detail=str(exc))
+                raise
+            else:
+                if not progress_parent:
+                    progress_subtask("components", "flutter-desktop", "succeeded")
+        if component_ids:
+            report("components", "succeeded")
 
+        active = "docker"
         if options.docker:
+            report("docker", "running")
             services = [
                 "im-api-server",
                 "im-server",
@@ -412,20 +488,28 @@ def build_all(config: DeploymentConfig, options: BuildOptions) -> None:
                 *([] if options.skip_spring_ai else ["im-spring-ai"]),
             ]
             build_docker_images(config, services, package_images=options.package_images)
+            report("docker", "succeeded")
+        else:
+            report("docker", "skipped", detail="当前构建未启用 Docker 镜像。")
 
         # Write build manifest
+        active = "manifest"
+        report("manifest", "running")
         _write_manifest(options)
 
         # Check for source pollution after build
         print("[BUILD] Post-build pollution check...")
         if check_source_pollution(paths.PROJECT_ROOT, verbose=True):
             print("[WARNING] Source pollution detected after build!")
+        report("manifest", "succeeded")
 
         print("[BUILD] Build complete!")
 
     except subprocess.CalledProcessError as exc:
+        report(active, "failed", detail=f"退出码 {exc.returncode}")
         fatal(f"Build command failed with exit code {exc.returncode}: {' '.join(str(part) for part in exc.cmd)}")
     except Exception as exc:
+        report(active, "failed", detail=str(exc))
         fatal(f"Build failed: {exc}")
 
 

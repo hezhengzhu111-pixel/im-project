@@ -21,7 +21,15 @@ const state = {
   lineCount: 0,
   logDisplayPaused: false,
   pendingLogLines: [],
+  jobLogEntries: [],
+  logStageFilter: null,
+  selectedPipelineStage: null,
+  pipelineSelectionPinned: false,
   serviceLogCursor: "",
+  topologySignature: "",
+  topologyAggregates: new Map(),
+  expandedTopologyGroups: new Set(),
+  topologyResizeObserver: null,
   readinessChecks: {},
   backups: [],
   releases: [],
@@ -110,6 +118,13 @@ const elements = {
   healthSummary: byId("healthSummary"),
   queueSummary: byId("queueSummary"),
   profileBadge: byId("profileBadge"),
+  serviceHealthRing: byId("serviceHealthRing"),
+  topologyHealthyCount: byId("topologyHealthyCount"),
+  topologyTotalCount: byId("topologyTotalCount"),
+  topologySummary: byId("topologySummary"),
+  serviceTopology: byId("serviceTopology"),
+  topologyEdges: byId("topologyEdges"),
+  topologyLayers: byId("topologyLayers"),
   refreshButton: byId("refreshButton"),
   refreshDelivery: byId("refreshDelivery"),
   primaryDeploy: byId("primaryDeploy"),
@@ -144,6 +159,11 @@ const elements = {
   jobPhase: byId("jobPhase"),
   jobProgress: byId("jobProgress"),
   jobProgressBar: byId("jobProgressBar"),
+  taskPipeline: byId("taskPipeline"),
+  pipelineSummary: byId("pipelineSummary"),
+  pipelineStages: byId("pipelineStages"),
+  pipelineDetail: byId("pipelineDetail"),
+  showAllLogs: byId("showAllLogs"),
   taskResult: byId("taskResult"),
   streamConnection: byId("streamConnection"),
   autoScrollLog: byId("autoScrollLog"),
@@ -237,6 +257,7 @@ function setView(view) {
   });
   elements.pageTitle.textContent = pageCopy[view][0];
   elements.pageSubtitle.textContent = pageCopy[view][1];
+  if (view === "overview") window.requestAnimationFrame(drawTopologyEdges);
 }
 
 function setDeployMode(mode) {
@@ -288,6 +309,8 @@ function setProfile(profile) {
   if (profile === "prod") elements.noAiOption.checked = false;
   state.selectedRebuild.clear();
   state.telemetryCursor = 0;
+  state.topologySignature = "";
+  state.expandedTopologyGroups.clear();
   renderRebuildServices();
   restartTelemetryStream();
 }
@@ -734,7 +757,7 @@ function handleEventFrame(frame) {
   const parsed = parseEventFrame(frame);
   if (!parsed.payload) return;
   if (parsed.event === "log") {
-    displayLogLine(parsed.payload.line);
+    displayLogLine(parsed.payload);
     if (Number.isInteger(parsed.payload.sequence)) {
       state.streamCursor = Math.max(state.streamCursor, parsed.payload.sequence);
     }
@@ -765,14 +788,30 @@ function setStreamConnection(label, className) {
   elements.streamConnection.className = "connection-state " + (className || "");
 }
 
-function displayLogLine(line) {
+function normalizeLogEntry(value) {
+  if (value && typeof value === "object") {
+    return {
+      line: String(value.line || ""),
+      sequence: Number.isInteger(value.sequence) ? value.sequence : null,
+      stageId: typeof value.stageId === "string" ? value.stageId : null,
+    };
+  }
+  return { line: String(value || ""), sequence: null, stageId: null };
+}
+
+function displayLogLine(value) {
+  const entry = normalizeLogEntry(value);
   if (state.logDisplayPaused) {
-    state.pendingLogLines.push(line);
+    state.pendingLogLines.push(entry);
     if (state.pendingLogLines.length > 1000) state.pendingLogLines.shift();
     elements.pauseLog.textContent = "继续显示 (" + state.pendingLogLines.length + ")";
     return;
   }
-  appendLog(line);
+  state.jobLogEntries.push(entry);
+  if (state.jobLogEntries.length > 10000) state.jobLogEntries.shift();
+  if (!state.logStageFilter || entry.stageId === state.logStageFilter) {
+    appendLog(entry.line, entry.stageId);
+  }
 }
 
 function resetTerminal(title) {
@@ -782,18 +821,24 @@ function resetTerminal(title) {
   elements.taskResult.classList.add("hidden");
   state.lineCount = 0;
   state.pendingLogLines = [];
+  state.jobLogEntries = [];
+  state.logStageFilter = null;
+  state.selectedPipelineStage = null;
+  state.pipelineSelectionPinned = false;
   state.logDisplayPaused = false;
   elements.pauseLog.textContent = "暂停显示";
+  elements.showAllLogs.classList.add("active");
 }
 
 function clearLogDisplay() {
   elements.terminalLines.replaceChildren();
   state.lineCount = 0;
   state.pendingLogLines = [];
+  state.jobLogEntries = [];
   if (state.logDisplayPaused) elements.pauseLog.textContent = "继续显示";
 }
 
-function appendLog(line) {
+function appendLog(line, stageId) {
   state.lineCount += 1;
   const item = document.createElement("li");
   const number = document.createElement("span");
@@ -801,6 +846,7 @@ function appendLog(line) {
   number.textContent = String(state.lineCount);
   const content = document.createElement("span");
   content.className = "line-content";
+  if (stageId) item.dataset.stageId = stageId;
   const lower = String(line || "").toLowerCase();
   if (lower.includes("error") || lower.includes("failed") || lower.includes("fatal")) content.classList.add("error");
   if (lower.includes("pass") || lower.includes("healthy") || lower.includes("complete") || lower.includes("succeeded")) content.classList.add("success");
@@ -819,13 +865,159 @@ function updateJobState(job) {
   elements.jobStatus.textContent = status.toUpperCase();
   elements.jobStatus.className = "state-badge " + (status === "idle" ? "neutral" : status);
   elements.jobPhase.textContent = phase;
-  elements.jobProgress.textContent = progress + "%";
+  const pipeline = job && job.pipeline;
+  const completed = pipeline && Number.isInteger(pipeline.completedSubtasks) ? pipeline.completedSubtasks : null;
+  const total = pipeline && Number.isInteger(pipeline.totalSubtasks) ? pipeline.totalSubtasks : null;
+  elements.jobProgress.textContent = total ? completed + " / " + total : progress + "%";
   elements.jobProgressBar.style.width = progress + "%";
   elements.cancelJob.disabled = !["queued", "running"].includes(status);
   elements.taskBadge.textContent = status === "idle" ? "空闲" : status;
   elements.taskBadge.className = status;
+  renderPipeline(job);
   renderTaskResult(job);
   updateActionAvailability();
+}
+
+const pipelineStatusCopy = {
+  pending: "等待",
+  running: "执行中",
+  succeeded: "完成",
+  failed: "失败",
+  skipped: "跳过",
+  cancelled: "取消",
+};
+
+function renderPipeline(job) {
+  const pipeline = job && job.pipeline;
+  const stages = pipeline && Array.isArray(pipeline.stages) ? pipeline.stages : [];
+  elements.pipelineStages.replaceChildren();
+  if (!stages.length) {
+    const empty = document.createElement("div");
+    empty.className = "pipeline-empty";
+    empty.textContent = job ? "此历史任务没有结构化流水线" : "尚未生成流水线";
+    elements.pipelineStages.appendChild(empty);
+    elements.pipelineDetail.classList.add("hidden");
+    elements.pipelineSummary.textContent = job ? "兼容模式" : "等待任务";
+    return;
+  }
+  const selectedExists = stages.some((stage) => stage.id === state.selectedPipelineStage);
+  const failedStage = stages.find((stage) => stage.status === "failed");
+  if (failedStage || !selectedExists || !state.pipelineSelectionPinned) {
+    const focus = failedStage
+      || stages.find((stage) => stage.status === "running")
+      || [...stages].reverse().find((stage) => stage.status === "succeeded")
+      || stages[0];
+    state.selectedPipelineStage = focus.id;
+  }
+  elements.pipelineSummary.textContent = (pipeline.completedSubtasks || 0) + " / " + (pipeline.totalSubtasks || 0) + " 个子任务完成";
+  for (const stage of stages) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "pipeline-stage " + (stage.status || "pending");
+    button.classList.toggle("selected", stage.id === state.selectedPipelineStage);
+    button.dataset.stageId = stage.id;
+    button.setAttribute("role", "listitem");
+    const marker = document.createElement("i");
+    marker.className = "pipeline-marker";
+    marker.textContent = stage.status === "succeeded" ? "✓" : stage.status === "failed" ? "!" : stage.status === "skipped" ? "–" : "";
+    const copy = document.createElement("span");
+    const label = document.createElement("strong");
+    label.textContent = stage.label || stage.id;
+    const meta = document.createElement("small");
+    const subtasks = Array.isArray(stage.subtasks) ? stage.subtasks : [];
+    const complete = subtasks.filter((item) => item.status === "succeeded" || (item.status === "skipped" && item.progress === 100)).length;
+    const parts = [pipelineStatusCopy[stage.status] || stage.status || "等待"];
+    if (subtasks.length) parts.push(complete + "/" + subtasks.length);
+    if (Number.isInteger(stage.durationMs)) parts.push(formatDurationMs(stage.durationMs));
+    meta.textContent = parts.join(" · ");
+    copy.append(label, meta);
+    button.append(marker, copy);
+    button.addEventListener("click", () => selectPipelineStage(stage.id));
+    elements.pipelineStages.appendChild(button);
+  }
+  renderPipelineDetail(stages.find((stage) => stage.id === state.selectedPipelineStage));
+}
+
+function renderPipelineDetail(stage) {
+  elements.pipelineDetail.replaceChildren();
+  elements.pipelineDetail.classList.toggle("hidden", !stage);
+  if (!stage) return;
+  const header = document.createElement("div");
+  header.className = "pipeline-detail-header";
+  const title = document.createElement("strong");
+  title.textContent = stage.label || stage.id;
+  const status = document.createElement("span");
+  status.className = "state-badge " + (stage.status || "pending");
+  status.textContent = pipelineStatusCopy[stage.status] || stage.status || "等待";
+  header.append(title, status);
+  elements.pipelineDetail.appendChild(header);
+  if (stage.detail) {
+    const detail = document.createElement("p");
+    detail.textContent = stage.detail;
+    elements.pipelineDetail.appendChild(detail);
+  }
+  const subtasks = Array.isArray(stage.subtasks) ? stage.subtasks : [];
+  if (!subtasks.length) return;
+  const list = document.createElement("div");
+  list.className = "pipeline-subtasks";
+  for (const subtask of subtasks) {
+    const row = document.createElement("div");
+    row.className = "pipeline-subtask " + (subtask.status || "pending");
+    const marker = document.createElement("i");
+    const copy = document.createElement("span");
+    const label = document.createElement("strong");
+    label.textContent = subtask.label || subtask.id;
+    const meta = document.createElement("small");
+    const metaParts = [pipelineStatusCopy[subtask.status] || subtask.status || "等待"];
+    if (Number.isInteger(subtask.durationMs)) metaParts.push(formatDurationMs(subtask.durationMs));
+    if (subtask.detail) metaParts.push(subtask.detail);
+    meta.textContent = metaParts.join(" · ");
+    copy.append(label, meta);
+    const progress = document.createElement("span");
+    progress.className = "subtask-progress";
+    if (Number.isInteger(subtask.progress)) {
+      progress.textContent = subtask.progress + "%";
+      progress.style.setProperty("--progress", subtask.progress + "%");
+    } else {
+      progress.textContent = subtask.status === "running" ? "执行中" : "—";
+      progress.classList.toggle("indeterminate", subtask.status === "running");
+    }
+    row.append(marker, copy, progress);
+    list.appendChild(row);
+  }
+  elements.pipelineDetail.appendChild(list);
+}
+
+function selectPipelineStage(stageId) {
+  state.selectedPipelineStage = stageId;
+  state.pipelineSelectionPinned = true;
+  state.logStageFilter = stageId;
+  elements.showAllLogs.classList.remove("active");
+  renderPipeline(state.activeJob);
+  renderStoredLogs();
+}
+
+function showAllTaskLogs() {
+  state.logStageFilter = null;
+  elements.showAllLogs.classList.add("active");
+  renderStoredLogs();
+}
+
+function renderStoredLogs() {
+  elements.terminalLines.replaceChildren();
+  state.lineCount = 0;
+  for (const entry of state.jobLogEntries) {
+    if (!state.logStageFilter || entry.stageId === state.logStageFilter) {
+      appendLog(entry.line, entry.stageId);
+    }
+  }
+}
+
+function formatDurationMs(value) {
+  const milliseconds = Math.max(0, Number(value) || 0);
+  if (milliseconds < 1000) return milliseconds + "ms";
+  const seconds = Math.round(milliseconds / 1000);
+  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
 }
 
 function renderTaskResult(job) {
@@ -900,6 +1092,7 @@ async function streamServiceLogs(service, tail = 300) {
   state.activeJob = null;
   state.serviceLogCursor = "";
   resetTerminal(labelForService(service) + " · " + state.profile.toUpperCase() + " · 实时日志");
+  renderPipeline(null);
   elements.jobStatus.textContent = "LIVE";
   elements.jobStatus.className = "state-badge running";
   elements.jobPhase.textContent = "服务实时日志";
@@ -1096,6 +1289,317 @@ async function refreshContainers() {
   await refreshTelemetrySnapshot();
 }
 
+function topologyDefinitionForContainer(container, definitions) {
+  const service = String(container.service || "");
+  return definitions.find((item) => item.id === service)
+    || definitions.find((item) => item.group && (service === item.group || service.startsWith(item.group + "-")))
+    || null;
+}
+
+function topologyMetric(container) {
+  return state.metrics.get(container.name) || state.metrics.get(container.id) || {};
+}
+
+function aggregateTopologyService(definition, containers) {
+  const rank = { healthy: 0, warning: 1, failed: 2 };
+  let health = { label: "offline", className: "failed" };
+  if (containers.length) {
+    health = containers
+      .map(containerHealth)
+      .sort((left, right) => rank[right.className] - rank[left.className])[0];
+  }
+  const totals = {
+    cpu: 0,
+    memoryUsage: 0,
+    memoryLimit: 0,
+    networkRx: 0,
+    networkTx: 0,
+    blockRead: 0,
+    blockWrite: 0,
+    pids: 0,
+    restarts: 0,
+  };
+  for (const container of containers) {
+    const metric = topologyMetric(container);
+    totals.cpu += Number(metric.cpuPercentValue) || 0;
+    totals.memoryUsage += Number(metric.memoryUsageBytes) || 0;
+    totals.memoryLimit += Number(metric.memoryLimitBytes) || 0;
+    totals.networkRx += Number(metric.networkRxBytes) || 0;
+    totals.networkTx += Number(metric.networkTxBytes) || 0;
+    totals.blockRead += Number(metric.blockReadBytes) || 0;
+    totals.blockWrite += Number(metric.blockWriteBytes) || 0;
+    totals.pids += Number(metric.pidsValue) || 0;
+    totals.restarts += Number(container.restartCount) || 0;
+  }
+  totals.memoryPercent = totals.memoryLimit ? (totals.memoryUsage / totals.memoryLimit) * 100 : 0;
+  return { definition: definition, containers: containers, health: health, metrics: totals, upstreamBad: false };
+}
+
+function buildTopologyAggregates() {
+  const definitions = (state.catalog.serviceTopology || [])
+    .filter((item) => (item.profiles || []).includes(state.profile));
+  const grouped = new Map(definitions.map((item) => [item.id, []]));
+  const unknown = new Map();
+  for (const container of state.containers) {
+    const definition = topologyDefinitionForContainer(container, definitions);
+    if (definition) {
+      grouped.get(definition.id).push(container);
+    } else {
+      const service = String(container.service || container.name || "unknown");
+      if (!unknown.has(service)) unknown.set(service, []);
+      unknown.get(service).push(container);
+    }
+  }
+  const aggregates = new Map();
+  for (const definition of definitions) {
+    const containers = grouped.get(definition.id) || [];
+    if (definition.optional && !containers.length) continue;
+    aggregates.set(definition.id, aggregateTopologyService(definition, containers));
+  }
+  for (const [service, containers] of unknown.entries()) {
+    const identifier = "other-" + service.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 48);
+    const definition = {
+      id: identifier,
+      label: labelForService(service),
+      layer: "other",
+      group: null,
+      dependsOn: [],
+      profiles: [state.profile],
+      loggable: (state.catalog.logServices || []).includes(service),
+      sourceService: service,
+    };
+    aggregates.set(identifier, aggregateTopologyService(definition, containers));
+  }
+  for (const aggregate of aggregates.values()) {
+    aggregate.upstreamBad = (aggregate.definition.dependsOn || []).some((dependency) => {
+      const upstream = aggregates.get(dependency);
+      return upstream && upstream.health.className !== "healthy";
+    });
+  }
+  return aggregates;
+}
+
+function topologyStructureSignature(aggregates) {
+  return Array.from(aggregates.entries())
+    .map(([identifier, item]) => identifier + ":" + item.containers.map((container) => container.id || container.name).sort().join(","))
+    .sort()
+    .join("|");
+}
+
+function renderServiceTopology() {
+  if (!state.catalog || !elements.topologyLayers) return;
+  const aggregates = buildTopologyAggregates();
+  state.topologyAggregates = aggregates;
+  const signature = topologyStructureSignature(aggregates);
+  if (signature !== state.topologySignature) {
+    state.topologySignature = signature;
+    rebuildTopologyNodes(aggregates);
+  }
+  updateTopologyNodes(aggregates);
+  window.requestAnimationFrame(drawTopologyEdges);
+}
+
+function rebuildTopologyNodes(aggregates) {
+  elements.topologyLayers.replaceChildren();
+  const layers = [
+    ["infrastructure", "基础设施"],
+    ["core", "核心服务"],
+    ["access", "接入层"],
+    ["other", "其他服务"],
+  ];
+  for (const [layerId, label] of layers) {
+    const items = Array.from(aggregates.entries()).filter((entry) => entry[1].definition.layer === layerId);
+    if (!items.length) continue;
+    const column = document.createElement("section");
+    column.className = "topology-layer";
+    column.dataset.layer = layerId;
+    const heading = document.createElement("h3");
+    heading.textContent = label;
+    column.appendChild(heading);
+    for (const [identifier, aggregate] of items) {
+      const node = document.createElement("div");
+      node.className = "topology-node";
+      node.dataset.topologyId = identifier;
+      node.tabIndex = 0;
+      node.setAttribute("role", "button");
+      const header = document.createElement("div");
+      header.className = "topology-node-header";
+      const title = document.createElement("strong");
+      title.dataset.role = "title";
+      const status = document.createElement("span");
+      status.dataset.role = "status";
+      header.append(title, status);
+      const metricGrid = document.createElement("div");
+      metricGrid.className = "topology-metrics";
+      for (const role of ["cpu", "memory"]) {
+        const metric = document.createElement("div");
+        metric.innerHTML = "<span></span><i><b></b></i>";
+        metric.dataset.metric = role;
+        metricGrid.appendChild(metric);
+      }
+      const footer = document.createElement("div");
+      footer.className = "topology-node-footer";
+      const count = document.createElement("span");
+      count.dataset.role = "count";
+      const logAction = document.createElement("span");
+      logAction.className = "topology-log-action";
+      logAction.dataset.role = "log";
+      logAction.textContent = "实时日志";
+      footer.append(count, logAction);
+      const shards = document.createElement("div");
+      shards.className = "topology-shards hidden";
+      shards.dataset.role = "shards";
+      node.append(header, metricGrid, footer, shards);
+      node.addEventListener("click", (event) => handleTopologyNode(identifier, event));
+      node.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          handleTopologyNode(identifier, event);
+        }
+      });
+      column.appendChild(node);
+    }
+    elements.topologyLayers.appendChild(column);
+  }
+}
+
+function handleTopologyNode(identifier, event) {
+  const aggregate = state.topologyAggregates.get(identifier);
+  if (!aggregate) return;
+  const logRequested = event.target && event.target.closest && event.target.closest('[data-role="log"]');
+  if (aggregate.containers.length > 1 && !logRequested) {
+    if (state.expandedTopologyGroups.has(identifier)) state.expandedTopologyGroups.delete(identifier);
+    else state.expandedTopologyGroups.add(identifier);
+    updateTopologyNodes(state.topologyAggregates);
+    window.requestAnimationFrame(drawTopologyEdges);
+    return;
+  }
+  const service = aggregate.definition.sourceService || aggregate.definition.id;
+  if (aggregate.definition.loggable && (state.catalog.logServices || []).includes(service)) {
+    void streamServiceLogs(service, 300);
+  }
+}
+
+function updateTopologyNodes(aggregates) {
+  let healthy = 0;
+  let warning = 0;
+  let failed = 0;
+  for (const [identifier, aggregate] of aggregates.entries()) {
+    const node = elements.topologyLayers.querySelector('[data-topology-id="' + CSS.escape(identifier) + '"]');
+    if (!node) continue;
+    const effectiveClass = aggregate.upstreamBad && aggregate.health.className === "healthy" ? "warning" : aggregate.health.className;
+    if (effectiveClass === "healthy") healthy += 1;
+    else if (effectiveClass === "warning") warning += 1;
+    else failed += 1;
+    node.className = "topology-node " + effectiveClass + (aggregate.upstreamBad ? " dependency-warning" : "");
+    node.querySelector('[data-role="title"]').textContent = aggregate.definition.label;
+    const status = node.querySelector('[data-role="status"]');
+    status.textContent = aggregate.upstreamBad && aggregate.health.className === "healthy" ? "上游异常" : aggregate.health.label;
+    status.className = "service-state " + effectiveClass;
+    const cpu = Math.max(0, aggregate.metrics.cpu);
+    const memory = Math.max(0, aggregate.metrics.memoryPercent);
+    updateTopologyMetric(node, "cpu", "CPU " + cpu.toFixed(1) + "%", Math.min(100, cpu));
+    updateTopologyMetric(node, "memory", "内存 " + memory.toFixed(1) + "%", Math.min(100, memory));
+    const count = node.querySelector('[data-role="count"]');
+    count.textContent = aggregate.containers.length > 1
+      ? aggregate.containers.filter((item) => containerHealth(item).className === "healthy").length + "/" + aggregate.containers.length + " 分片"
+      : aggregate.containers.length ? String(aggregate.containers[0].ports || "无公开端口") : "未运行";
+    const logAction = node.querySelector('[data-role="log"]');
+    logAction.classList.toggle("hidden", !aggregate.definition.loggable);
+    const shardRoot = node.querySelector('[data-role="shards"]');
+    const expanded = aggregate.containers.length > 1 && state.expandedTopologyGroups.has(identifier);
+    shardRoot.classList.toggle("hidden", !expanded);
+    shardRoot.replaceChildren();
+    if (expanded) {
+      for (const container of aggregate.containers) {
+        const row = document.createElement("span");
+        const health = containerHealth(container);
+        row.className = health.className;
+        row.textContent = (container.service || container.name) + " · " + health.label;
+        shardRoot.appendChild(row);
+      }
+    }
+    const containerDetails = aggregate.containers.map((item) => [
+      String(item.name || item.service || "容器") + " · " + String(item.id || "—").slice(0, 12),
+      "端口 " + String(item.ports || "无") + " · 重启 " + (Number(item.restartCount) || 0),
+      "镜像 " + String(item.imageDigest || item.image || "—"),
+    ].join("\n")).join("\n");
+    node.title = [
+      containerDetails || "未运行",
+      "CPU " + cpu.toFixed(2) + "%",
+      "内存 " + formatBytes(aggregate.metrics.memoryUsage) + " / " + formatBytes(aggregate.metrics.memoryLimit),
+      "网络 ↓" + formatBytes(aggregate.metrics.networkRx) + " ↑" + formatBytes(aggregate.metrics.networkTx),
+      "磁盘 读" + formatBytes(aggregate.metrics.blockRead) + " 写" + formatBytes(aggregate.metrics.blockWrite),
+      "PID " + aggregate.metrics.pids,
+      "重启合计 " + aggregate.metrics.restarts,
+    ].join("\n");
+    node.setAttribute("aria-label", aggregate.definition.label + "，" + status.textContent + "，CPU " + cpu.toFixed(1) + "% ，内存 " + memory.toFixed(1) + "%");
+  }
+  const total = healthy + warning + failed;
+  const healthyDegrees = total ? (healthy / total) * 360 : 0;
+  const warningDegrees = total ? ((healthy + warning) / total) * 360 : 0;
+  elements.serviceHealthRing.style.background = total
+    ? "conic-gradient(var(--healthy) 0deg " + healthyDegrees + "deg, var(--warning) " + healthyDegrees + "deg " + warningDegrees + "deg, var(--danger) " + warningDegrees + "deg 360deg)"
+    : "var(--surface-3)";
+  elements.serviceHealthRing.classList.toggle("waiting", !total);
+  elements.serviceHealthRing.setAttribute("aria-label", total ? healthy + " 个健康，" + warning + " 个异常，" + failed + " 个离线" : "暂无服务数据");
+  elements.topologyHealthyCount.textContent = String(healthy);
+  elements.topologyTotalCount.textContent = "/ " + total;
+  elements.topologySummary.textContent = total ? warning + " 个异常 · " + failed + " 个离线" : "暂无服务数据";
+}
+
+function updateTopologyMetric(node, role, label, percent) {
+  const metric = node.querySelector('[data-metric="' + role + '"]');
+  metric.querySelector("span").textContent = label;
+  metric.querySelector("b").style.width = Math.max(0, Math.min(100, percent)) + "%";
+}
+
+function drawTopologyEdges() {
+  if (!elements.serviceTopology || window.matchMedia("(max-width: 620px)").matches) {
+    elements.topologyEdges.replaceChildren();
+    return;
+  }
+  const bounds = elements.serviceTopology.getBoundingClientRect();
+  elements.topologyEdges.setAttribute("viewBox", "0 0 " + bounds.width + " " + bounds.height);
+  elements.topologyEdges.replaceChildren();
+  for (const [identifier, aggregate] of state.topologyAggregates.entries()) {
+    const target = elements.topologyLayers.querySelector('[data-topology-id="' + CSS.escape(identifier) + '"]');
+    if (!target) continue;
+    for (const dependency of aggregate.definition.dependsOn || []) {
+      const source = elements.topologyLayers.querySelector('[data-topology-id="' + CSS.escape(dependency) + '"]');
+      if (!source) continue;
+      const sourceBounds = source.getBoundingClientRect();
+      const targetBounds = target.getBoundingClientRect();
+      const startX = sourceBounds.right - bounds.left;
+      const startY = sourceBounds.top + sourceBounds.height / 2 - bounds.top;
+      const endX = targetBounds.left - bounds.left;
+      const endY = targetBounds.top + targetBounds.height / 2 - bounds.top;
+      const curve = Math.max(20, (endX - startX) * 0.45);
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M " + startX + " " + startY + " C " + (startX + curve) + " " + startY + ", " + (endX - curve) + " " + endY + ", " + endX + " " + endY);
+      const upstream = state.topologyAggregates.get(dependency);
+      path.setAttribute("class", upstream && upstream.health.className !== "healthy" ? "failed" : "healthy");
+      path.setAttribute("marker-end", "url(#topology-arrow)");
+      elements.topologyEdges.appendChild(path);
+    }
+  }
+  const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+  const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+  marker.setAttribute("id", "topology-arrow");
+  marker.setAttribute("viewBox", "0 0 10 10");
+  marker.setAttribute("refX", "9");
+  marker.setAttribute("refY", "5");
+  marker.setAttribute("markerWidth", "5");
+  marker.setAttribute("markerHeight", "5");
+  marker.setAttribute("orient", "auto-start-reverse");
+  const arrow = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+  arrow.setAttribute("fill", "currentColor");
+  marker.appendChild(arrow);
+  defs.appendChild(marker);
+  elements.topologyEdges.prepend(defs);
+}
+
 function renderContainers(errorMessage) {
   const containers = state.containers;
   const healthy = containers.filter((item) => containerHealth(item).className === "healthy").length;
@@ -1103,6 +1607,7 @@ function renderContainers(errorMessage) {
   elements.healthyCount.textContent = String(healthy);
   elements.containerSummary.textContent = containers.length ? state.profile.toUpperCase() + " 已发现 " + containers.length + " 个容器" : "当前环境未运行";
   elements.healthSummary.textContent = containers.length ? healthy + "/" + containers.length + " 正常" : "等待部署";
+  renderServiceTopology();
   for (const root of document.querySelectorAll("[data-service-list]")) {
     if (errorMessage || !containers.length) {
       root.replaceChildren();
@@ -1510,6 +2015,7 @@ function wireEvents() {
   elements.cancelJob.addEventListener("click", cancelActiveJob);
   elements.clearLog.addEventListener("click", clearLogDisplay);
   elements.pauseLog.addEventListener("click", toggleLogDisplay);
+  elements.showAllLogs.addEventListener("click", showAllTaskLogs);
   elements.primaryDeploy.addEventListener("click", () => {
     const options = { rebuild: false, recompile: elements.recompileOption.checked };
     if (state.profile !== "prod") options.no_ai = elements.noAiOption.checked;
@@ -1600,7 +2106,7 @@ function toggleLogDisplay() {
   state.logDisplayPaused = !state.logDisplayPaused;
   if (!state.logDisplayPaused) {
     const pending = state.pendingLogLines.splice(0);
-    for (const line of pending) appendLog(line);
+    for (const entry of pending) displayLogLine(entry);
   }
   elements.pauseLog.textContent = state.logDisplayPaused ? "继续显示" : "暂停显示";
 }
@@ -1644,6 +2150,10 @@ async function initialize() {
     localStorage.setItem("im-telemetry-interval", String(state.telemetryInterval));
     elements.telemetryInterval.value = String(state.telemetryInterval);
     renderCatalog();
+    if (window.ResizeObserver && !state.topologyResizeObserver) {
+      state.topologyResizeObserver = new ResizeObserver(() => window.requestAnimationFrame(drawTopologyEdges));
+      state.topologyResizeObserver.observe(elements.serviceTopology);
+    }
     await refreshAll();
     restartTelemetryStream();
     window.setInterval(refreshJobs, 5000);

@@ -7,6 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import json
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,14 @@ class RunnerTelemetryTests(unittest.TestCase):
         self.assertEqual(runner._size_bytes("2 MB"), 2000000)
         self.assertEqual(runner._pair_bytes("10MiB / 2GiB"), (10485760, 2147483648))
         self.assertEqual(runner._percent_value("12.34%"), 12.34)
+
+    def test_structured_progress_marker_is_parsed_and_enabled_for_children(self) -> None:
+        event = {"scope": "stage", "id": "preflight", "status": "running"}
+        line = runner.PROGRESS_PREFIX + json.dumps(event)
+        self.assertEqual(runner._parse_progress_event(line), event)
+        self.assertIsNone(runner._parse_progress_event("ordinary output"))
+        self.assertEqual(runner._parse_progress_event(runner.PROGRESS_PREFIX + "{"), {})
+        self.assertEqual(runner._child_environment()["IMCTL_STRUCTURED_PROGRESS"], "1")
 
     def test_log_resume_uses_the_last_docker_timestamp(self) -> None:
         path = self.root / "container.log"

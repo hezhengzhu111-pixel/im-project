@@ -341,17 +341,98 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         logs_match = re.fullmatch(r"/api/runner/jobs/([0-9a-f]{32})/logs", path)
         if logs_match:
             lines = payload.get("lines")
-            if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
-                self._json_error(HTTPStatus.BAD_REQUEST, "lines 必须是字符串数组。")
+            entries = payload.get("entries")
+            expected_fields = {
+                "runnerId",
+                "lines" if lines is not None else "entries",
+                *(
+                    field
+                    for field in ("command", "phase", "progress")
+                    if field in payload
+                ),
+            }
+            if set(payload) != expected_fields:
+                self._json_error(HTTPStatus.BAD_REQUEST, "日志上传包含未知字段。")
+                return
+            if (lines is None) == (entries is None):
+                self._json_error(HTTPStatus.BAD_REQUEST, "lines 与 entries 必须且只能提供一个。")
+                return
+            if lines is not None and (
+                not isinstance(lines, list)
+                or len(lines) > 500
+                or any(not isinstance(line, str) or len(line) > 16384 for line in lines)
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "lines 必须是至多 500 项的字符串数组。")
+                return
+            if entries is not None and (
+                not isinstance(entries, list)
+                or len(entries) > 500
+                or any(
+                    not isinstance(entry, dict)
+                    or set(entry) != {"line", "stageId"}
+                    or not isinstance(entry.get("line"), str)
+                    or len(entry.get("line", "")) > 16384
+                    or (
+                        entry.get("stageId") is not None
+                        and (
+                            not isinstance(entry.get("stageId"), str)
+                            or len(entry.get("stageId")) > 64
+                        )
+                    )
+                    for entry in entries
+                )
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "entries 结构非法。")
+                return
+            command = payload.get("command")
+            phase = payload.get("phase")
+            progress = payload.get("progress")
+            if command is not None and (
+                not isinstance(command, str) or len(command) > 4096
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "command 字段非法。")
+                return
+            if phase is not None and (
+                not isinstance(phase, str) or len(phase) > 80
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "phase 字段非法。")
+                return
+            if progress is not None and (
+                isinstance(progress, bool)
+                or not isinstance(progress, int)
+                or not 0 <= progress <= 99
+            ):
+                self._json_error(HTTPStatus.BAD_REQUEST, "progress 字段非法。")
                 return
             job = self.server.manager.append_logs(
                 logs_match.group(1),
                 runner_id,
                 lines,
-                command=payload.get("command"),
-                phase=payload.get("phase") if isinstance(payload.get("phase"), str) else None,
-                progress=payload.get("progress") if isinstance(payload.get("progress"), int) else None,
+                entries=entries,
+                command=command,
+                phase=phase,
+                progress=progress,
             )
+            if job is None:
+                self._json_error(HTTPStatus.NOT_FOUND, "任务不存在或不属于该代理。")
+            else:
+                self._json(HTTPStatus.OK, {"job": job.public()})
+            return
+        progress_match = re.fullmatch(
+            r"/api/runner/jobs/([0-9a-f]{32})/progress", path
+        )
+        if progress_match:
+            event = payload.get("event")
+            if set(payload) != {"runnerId", "event"} or not isinstance(event, dict):
+                self._json_error(HTTPStatus.BAD_REQUEST, "进度事件结构非法。")
+                return
+            try:
+                job = self.server.manager.update_progress(
+                    progress_match.group(1), runner_id, event
+                )
+            except ValueError as exc:
+                self._json_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
             if job is None:
                 self._json_error(HTTPStatus.NOT_FOUND, "任务不存在或不属于该代理。")
             else:

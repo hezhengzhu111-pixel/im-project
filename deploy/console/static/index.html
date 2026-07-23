@@ -62,9 +62,16 @@
             </section>
 
             <div class="two-column-grid overview-grid">
-              <section class="panel">
+              <section class="panel topology-panel">
                 <div class="section-heading"><div><h2>服务摘要</h2><p id="profileBadge">LOCAL 运行状态</p></div><button class="text-button" type="button" data-open-operations="services">全部服务</button></div>
-                <div class="service-list detailed telemetry-services" data-service-list><div class="empty-state">正在读取容器状态…</div></div>
+                <div class="topology-summary">
+                  <div id="serviceHealthRing" class="health-ring waiting" role="img" aria-label="等待服务健康数据"><div><strong id="topologyHealthyCount">0</strong><span id="topologyTotalCount">/ 0</span><small>健康</small></div></div>
+                  <div class="topology-legend"><span><i class="healthy"></i>健康</span><span><i class="warning"></i>异常</span><span><i class="failed"></i>离线</span><p id="topologySummary">正在构建服务拓扑…</p></div>
+                </div>
+                <div id="serviceTopology" class="service-topology" aria-label="服务依赖拓扑">
+                  <svg id="topologyEdges" class="topology-edges" aria-hidden="true"></svg>
+                  <div id="topologyLayers" class="topology-layers"><div class="empty-state">正在读取容器状态…</div></div>
+                </div>
               </section>
               <section class="panel">
                 <div class="section-heading"><div><h2>生产就绪</h2><p>环境、凭据与发布门禁</p></div><span id="readinessState" class="state-badge neutral">检查中</span></div>
@@ -189,6 +196,11 @@
     <aside id="taskDrawer" class="task-drawer" aria-label="当前任务">
       <div class="drawer-header"><div><small>当前任务</small><h2 id="terminalTitle">任务输出</h2></div><button id="closeDrawer" class="icon-button" type="button" aria-label="关闭">×</button></div>
       <div class="task-progress"><span id="jobPhase">等待任务</span><strong id="jobProgress">0%</strong><div><i id="jobProgressBar"></i></div></div>
+      <section id="taskPipeline" class="task-pipeline" aria-label="任务流水线">
+        <div class="pipeline-heading"><div><strong>执行流水线</strong><span id="pipelineSummary">等待任务</span></div><button id="showAllLogs" class="text-button active" type="button">全部日志</button></div>
+        <div id="pipelineStages" class="pipeline-stages" role="list"><div class="pipeline-empty">尚未生成流水线</div></div>
+        <div id="pipelineDetail" class="pipeline-detail hidden"></div>
+      </section>
       <div id="taskResult" class="task-result hidden"></div>
       <div class="drawer-toolbar"><div class="stream-state"><span id="jobStatus" class="state-badge neutral">IDLE</span><span id="streamConnection" class="connection-state">未连接</span></div><div><label class="inline-check"><input id="autoScrollLog" type="checkbox" checked>自动滚动</label><button id="pauseLog" class="text-button" type="button">暂停显示</button><button id="cancelJob" class="text-button danger-text" type="button" disabled>取消任务</button><button id="clearLog" class="text-button" type="button">清空</button></div></div>
       <div class="terminal-body"><ol id="terminalLines" class="terminal-lines" aria-live="polite"><li><span class="line-number">1</span><span class="line-content muted">等待任务。所有命令均由白名单生成。</span></li></ol></div>

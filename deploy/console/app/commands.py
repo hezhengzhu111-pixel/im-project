@@ -111,6 +111,18 @@ REBUILD_SERVICES: tuple[dict[str, Any], ...] = (
     },
 )
 REBUILD_SERVICE_IDS = tuple(service["id"] for service in REBUILD_SERVICES)
+SERVICE_TOPOLOGY: tuple[dict[str, Any], ...] = (
+    {"id": "im-mysql", "label": "MySQL", "layer": "infrastructure", "group": None, "dependsOn": [], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-redis", "label": "主 Redis", "layer": "infrastructure", "group": None, "dependsOn": [], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-redis-private-hot", "label": "私聊热 Redis", "layer": "infrastructure", "group": "im-redis-private-hot", "dependsOn": [], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-redis-group-hot", "label": "群聊热 Redis", "layer": "infrastructure", "group": "im-redis-group-hot", "dependsOn": [], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-files-init", "label": "文件存储", "layer": "infrastructure", "group": None, "dependsOn": [], "profiles": list(PROFILES), "loggable": False},
+    {"id": "im-server", "label": "IM Server", "layer": "core", "group": None, "dependsOn": ["im-redis"], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-api-server", "label": "API Server", "layer": "core", "group": None, "dependsOn": ["im-mysql", "im-redis", "im-redis-private-hot", "im-redis-group-hot", "im-files-init", "im-server"], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-admin-server", "label": "Admin Server", "layer": "core", "group": None, "dependsOn": ["im-mysql", "im-redis", "im-api-server"], "profiles": list(PROFILES), "loggable": True},
+    {"id": "im-spring-ai", "label": "Spring AI", "layer": "core", "group": None, "dependsOn": ["im-redis", "im-api-server"], "profiles": list(PROFILES), "loggable": True, "optional": True},
+    {"id": "im-frontend", "label": "Web 前端", "layer": "access", "group": None, "dependsOn": ["im-api-server"], "profiles": list(PROFILES), "loggable": True},
+)
 LOG_SERVICES = (
     *APP_SERVICES,
     "im-mysql",
@@ -366,6 +378,7 @@ def public_catalog() -> dict[str, Any]:
         "profiles": list(PROFILES),
         "services": list(APP_SERVICES),
         "rebuildServices": [dict(service) for service in REBUILD_SERVICES],
+        "serviceTopology": [dict(service) for service in SERVICE_TOPOLOGY],
         "logServices": list(LOG_SERVICES),
         "testLevels": list(TEST_LEVELS),
         "cleanTargets": list(CLEAN_TARGETS),

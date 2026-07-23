@@ -44,8 +44,15 @@ class ConsoleComposeTests(unittest.TestCase):
         self.assertIn('id="telemetryInterval"', markup)
         self.assertIn('id="dockerStorage"', markup)
         self.assertIn('id="recompileOption"', markup)
+        self.assertIn('id="serviceHealthRing"', markup)
+        self.assertIn('id="serviceTopology"', markup)
+        self.assertIn('id="pipelineStages"', markup)
+        self.assertIn('id="pipelineDetail"', markup)
         self.assertIn("streamServiceLogs(options.service", script)
         self.assertIn("formatDateTimeWithSeconds", script)
+        self.assertIn("buildTopologyAggregates", script)
+        self.assertIn("selectPipelineStage", script)
+        self.assertNotIn("elapsed / max(timeout", (ROOT / "scripts" / "deploy_console_runner.py").read_text(encoding="utf-8"))
 
     def test_rendered_compose_has_no_source_or_docker_socket_mount(self) -> None:
         docker = shutil.which("docker")

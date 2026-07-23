@@ -245,6 +245,74 @@ class ServerSecurityTests(unittest.TestCase):
         self.assertNotIn("live-tick", resumed_payload["line"])
         resumed_connection.close()
 
+    def test_runner_progress_and_structured_logs_are_strict(self) -> None:
+        request = {
+            "action": "status",
+            "profile": "local",
+            "options": {},
+            "operator": "unit-test",
+            "reason": "pipeline-api",
+        }
+        command = PreparedCommand(
+            "status", "local", ("python", "imctl.py", "status"), None, "host", request
+        )
+        job = self.manager.submit(command)
+        self.manager.claim("runner-progress-test")
+        headers = {**self.runner_auth, "Content-Type": "application/json"}
+        valid = {
+            "runnerId": "runner-progress-test",
+            "event": {
+                "scope": "stage",
+                "id": "preflight",
+                "status": "succeeded",
+            },
+        }
+        status, body = self.request(
+            "POST",
+            f"/api/runner/jobs/{job.id}/progress",
+            headers=headers,
+            body=json.dumps(valid).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["job"]["pipeline"]["stages"][0]["status"], "succeeded")
+
+        invalid = {
+            "runnerId": "runner-progress-test",
+            "event": {
+                "scope": "stage",
+                "id": "execute<script>",
+                "status": "running",
+            },
+        }
+        self.assertEqual(
+            self.request(
+                "POST",
+                f"/api/runner/jobs/{job.id}/progress",
+                headers=headers,
+                body=json.dumps(invalid).encode(),
+            )[0],
+            400,
+        )
+
+        logs = {
+            "runnerId": "runner-progress-test",
+            "entries": [{"line": "stage-scoped", "stageId": "execute"}],
+        }
+        self.assertEqual(
+            self.request(
+                "POST",
+                f"/api/runner/jobs/{job.id}/logs",
+                headers=headers,
+                body=json.dumps(logs).encode(),
+            )[0],
+            200,
+        )
+        connection, response = self.open_stream(f"/api/jobs/{job.id}/events?after=0")
+        _, payload = self.read_sse(response, "log")
+        self.assertEqual(payload["line"], "stage-scoped")
+        self.assertEqual(payload["stageId"], "execute")
+        connection.close()
+
     def test_service_log_tail_cursor_and_container_switch(self) -> None:
         old_id = "abc123def456"
         new_id = "def456abc123"

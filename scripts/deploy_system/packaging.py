@@ -18,6 +18,7 @@ from typing import Sequence
 
 from . import paths
 from .builder import build_desktop, prepare_client_workspace
+from .progress import running_stage, stage as progress_stage, subtask as progress_subtask
 from .source_guard import check_source_pollution
 
 
@@ -31,20 +32,21 @@ ANDROID_TARGETS = (
 
 def package_android(*, test_signing: bool = False, install_test: bool = False) -> Path:
     """Build a universal release APK containing both required Rust ABIs."""
-    if os.name != "nt":
-        raise SystemExit("Android packaging currently requires the configured Windows host.")
-    prepare_client_workspace()
-    mobile_dir = paths.FLUTTER_WORK / "apps" / "mobile"
-    flutter = _require_tool("flutter")
-    if not (mobile_dir / "android" / "app").is_dir():
-        _run(
-            [flutter, "create", "--platforms=android", "--org=com.improject", "--project-name=im_mobile", "."],
-            cwd=mobile_dir,
-        )
-
-    signing, signing_status = _android_signing(test_signing=test_signing)
-    _configure_android_project(mobile_dir)
-    _build_android_rust_libraries(mobile_dir)
+    with running_stage("preflight"):
+        if os.name != "nt":
+            raise SystemExit("Android packaging currently requires the configured Windows host.")
+        prepare_client_workspace()
+        mobile_dir = paths.FLUTTER_WORK / "apps" / "mobile"
+        flutter = _require_tool("flutter")
+        if not (mobile_dir / "android" / "app").is_dir():
+            _run(
+                [flutter, "create", "--platforms=android", "--org=com.improject", "--project-name=im_mobile", "."],
+                cwd=mobile_dir,
+            )
+        signing, signing_status = _android_signing(test_signing=test_signing)
+        _configure_android_project(mobile_dir)
+    with running_stage("ffi"):
+        _build_android_rust_libraries(mobile_dir)
     environment = _package_environment()
     environment.update(
         {
@@ -54,23 +56,28 @@ def package_android(*, test_signing: bool = False, install_test: bool = False) -
             "IM_ANDROID_KEY_PASSWORD": signing["keyPassword"],
         }
     )
-    _run([flutter, "pub", "get"], cwd=mobile_dir, env=environment)
-    _build_android_apk(flutter, mobile_dir, environment)
+    with running_stage("client"):
+        _run([flutter, "pub", "get"], cwd=mobile_dir, env=environment)
+        _build_android_apk(flutter, mobile_dir, environment)
     source = mobile_dir / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk"
     if not source.is_file():
         raise SystemExit(f"Flutter did not produce the release APK: {paths.relative(source)}")
-    _verify_android_abis(source)
-    _verify_apk_signature(source)
+    with running_stage("signing"):
+        pass
+    with running_stage("verify"):
+        _verify_android_abis(source)
+        _verify_apk_signature(source)
 
     version = _pubspec_version(mobile_dir / "pubspec.yaml")
     commit = _git_commit(short=True)
     destination = PACKAGE_DIR / "android" / f"im-client-{version}-{commit}.apk"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    _write_artifact_metadata(destination, version, commit, signing_status, ["arm64-v8a", "armeabi-v7a"])
-    if install_test:
-        _probe_android_apk(destination)
-    _assert_source_clean()
+    with running_stage("register"):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+        _write_artifact_metadata(destination, version, commit, signing_status, ["arm64-v8a", "armeabi-v7a"])
+        if install_test:
+            _probe_android_apk(destination)
+        _assert_source_clean()
     print(f"[PACKAGE] Android APK: {paths.relative(destination)}")
     return destination
 
@@ -82,27 +89,36 @@ def package_desktop(
     install_test: bool = False,
 ) -> Path:
     """Build the Windows desktop app and a signed Inno Setup installer."""
-    if os.name != "nt":
-        raise SystemExit("Desktop packaging requires a Windows host.")
-    prepare_client_workspace()
-    build_desktop("release")
+    with running_stage("preflight"):
+        if os.name != "nt":
+            raise SystemExit("Desktop packaging requires a Windows host.")
+        prepare_client_workspace()
+        inno = _find_inno_setup()
+        if inno is None and install_dependencies:
+            _install_inno_setup()
+            inno = _find_inno_setup()
+        if inno is None:
+            raise SystemExit("Inno Setup 6 is required and automatic installation failed.")
+        signtool = _find_signtool()
+        if signtool is None:
+            raise SystemExit("Windows SDK signtool.exe is required.")
+        signing, signing_status = _windows_signing(test_signing=test_signing)
+    progress_stage("ffi", "running")
+    progress_stage("client", "running")
+    try:
+        build_desktop("release")
+    except BaseException as exc:
+        progress_stage("ffi", "failed", detail=str(exc))
+        progress_stage("client", "failed", detail=str(exc))
+        raise
+    else:
+        progress_stage("ffi", "succeeded")
+        progress_stage("client", "succeeded")
     desktop_dir = paths.DIST_DIR / "flutter" / "desktop"
     app_exe = desktop_dir / "im_desktop.exe"
     bridge = desktop_dir / "im_rust_bridge.dll"
     if not app_exe.is_file() or not bridge.is_file():
         raise SystemExit("Desktop build is missing im_desktop.exe or im_rust_bridge.dll.")
-
-    inno = _find_inno_setup()
-    if inno is None and install_dependencies:
-        _install_inno_setup()
-        inno = _find_inno_setup()
-    if inno is None:
-        raise SystemExit("Inno Setup 6 is required and automatic installation failed.")
-    signtool = _find_signtool()
-    if signtool is None:
-        raise SystemExit("Windows SDK signtool.exe is required.")
-    signing, signing_status = _windows_signing(test_signing=test_signing)
-    _sign_windows_file(signtool, app_exe, signing)
 
     version = _pubspec_version(paths.FLUTTER_WORK / "apps" / "desktop" / "pubspec.yaml")
     commit = _git_commit(short=True)
@@ -114,16 +130,20 @@ def package_desktop(
     script.write_text(
         _inno_script(desktop_dir, output_dir, base_name, version), encoding="utf-8"
     )
-    _run([str(inno), str(script)], cwd=script.parent)
-    destination = output_dir / f"{base_name}.exe"
-    if not destination.is_file():
-        raise SystemExit(f"Inno Setup did not produce {paths.relative(destination)}")
-    _sign_windows_file(signtool, destination, signing)
-    _verify_windows_signature(destination)
-    _write_artifact_metadata(destination, version, commit, signing_status, ["x64", "rust-ffi"])
-    if install_test:
-        _probe_windows_installer(destination)
-    _assert_source_clean()
+    with running_stage("signing"):
+        _sign_windows_file(signtool, app_exe, signing)
+        _run([str(inno), str(script)], cwd=script.parent)
+        destination = output_dir / f"{base_name}.exe"
+        if not destination.is_file():
+            raise SystemExit(f"Inno Setup did not produce {paths.relative(destination)}")
+        _sign_windows_file(signtool, destination, signing)
+    with running_stage("verify"):
+        _verify_windows_signature(destination)
+        if install_test:
+            _probe_windows_installer(destination)
+    with running_stage("register"):
+        _write_artifact_metadata(destination, version, commit, signing_status, ["x64", "rust-ffi"])
+        _assert_source_clean()
     print(f"[PACKAGE] Windows installer: {paths.relative(destination)}")
     return destination
 
@@ -213,26 +233,33 @@ def _build_android_rust_libraries(mobile_dir: Path) -> None:
     prebuilt = ndk / "toolchains" / "llvm" / "prebuilt" / "windows-x86_64" / "bin"
     jni_root = mobile_dir / "android" / "app" / "src" / "main" / "jniLibs"
     for target, abi, clang_stem in ANDROID_TARGETS:
-        _run([rustup, "target", "add", target], cwd=paths.RUST_WORK)
-        clang = _first_existing(prebuilt / f"{clang_stem}.cmd", prebuilt / f"{clang_stem}.exe")
-        if clang is None:
-            raise SystemExit(f"Android NDK linker is missing for {target}.")
-        target_key = target.upper().replace("-", "_")
-        environment = _package_environment()
-        environment[f"CARGO_TARGET_{target_key}_LINKER"] = str(clang)
-        environment[f"CC_{target.replace('-', '_')}"] = str(clang)
-        environment[f"AR_{target.replace('-', '_')}"] = str(prebuilt / "llvm-ar.exe")
-        _run(
-            [cargo, "build", "--release", "-p", "im-flutter-bridge", "--target", target],
-            cwd=paths.RUST_WORK,
-            env=environment,
-        )
-        library = paths.CARGO_TARGET / target / "release" / "libim_rust_bridge.so"
-        if not library.is_file():
-            raise SystemExit(f"Rust bridge was not generated for {target}.")
-        destination = jni_root / abi / library.name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(library, destination)
+        progress_subtask("ffi", abi, "running")
+        try:
+            _run([rustup, "target", "add", target], cwd=paths.RUST_WORK)
+            clang = _first_existing(prebuilt / f"{clang_stem}.cmd", prebuilt / f"{clang_stem}.exe")
+            if clang is None:
+                raise SystemExit(f"Android NDK linker is missing for {target}.")
+            target_key = target.upper().replace("-", "_")
+            environment = _package_environment()
+            environment[f"CARGO_TARGET_{target_key}_LINKER"] = str(clang)
+            environment[f"CC_{target.replace('-', '_')}"] = str(clang)
+            environment[f"AR_{target.replace('-', '_')}"] = str(prebuilt / "llvm-ar.exe")
+            _run(
+                [cargo, "build", "--release", "-p", "im-flutter-bridge", "--target", target],
+                cwd=paths.RUST_WORK,
+                env=environment,
+            )
+            library = paths.CARGO_TARGET / target / "release" / "libim_rust_bridge.so"
+            if not library.is_file():
+                raise SystemExit(f"Rust bridge was not generated for {target}.")
+            destination = jni_root / abi / library.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(library, destination)
+        except BaseException as exc:
+            progress_subtask("ffi", abi, "failed", detail=str(exc))
+            raise
+        else:
+            progress_subtask("ffi", abi, "succeeded")
 
 
 def _build_android_apk(flutter: str, mobile_dir: Path, environment: dict[str, str]) -> None:

@@ -109,11 +109,12 @@ def up_services(
     skip_migrations: bool = False,
     no_wait: bool = False,
     timeout_seconds: int = 240,
+    load_manifest_images: bool = True,
 ) -> None:
     validate_compose_services(config, services)
     configure_dynamic_redis_urls()
 
-    if not build:
+    if not build and load_manifest_images:
         load_images_from_manifest(parallel=True)
 
     if not skip_middleware:
