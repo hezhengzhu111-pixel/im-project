@@ -48,14 +48,12 @@ class GlassPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isLight = theme.brightness == Brightness.light;
     return Container(
       margin: margin,
       clipBehavior: clipBehavior,
       decoration: BoxDecoration(
         color: backgroundColor ?? theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(borderRadius),
-        border: isLight ? Border.all(color: theme.dividerColor) : null,
       ),
       child: Padding(
         padding: padding ?? EdgeInsets.zero,
@@ -88,8 +86,6 @@ class _HoverLiftCardState extends State<HoverLiftCard> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isLight = theme.brightness == Brightness.light;
     final card = MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -98,15 +94,8 @@ class _HoverLiftCardState extends State<HoverLiftCard> {
         curve: Curves.easeOut,
         padding: widget.padding,
         decoration: BoxDecoration(
-          color: _hovered && isLight
-              ? ImTokens.wechatHoverBg
-              : theme.colorScheme.surface,
+          color: _hovered ? ImTokens.wechatHoverBg : Colors.white,
           borderRadius: BorderRadius.circular(widget.borderRadius),
-          border: Border.all(
-            color: _hovered && isLight
-                ? ImTokens.wechatHoverBg
-                : theme.dividerColor,
-          ),
         ),
         child: widget.child,
       ),
@@ -163,10 +152,10 @@ class _PrimarySolidButtonState extends State<PrimarySolidButton> {
             borderRadius: BorderRadius.circular(ImTokens.radiusSm),
             onTap: enabled ? widget.onPressed : null,
             child: SizedBox(
-              height: widget.compact ? 34 : 42,
+              height: widget.compact ? 32 : 40,
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: widget.compact ? 14 : 20,
+                  horizontal: widget.compact ? 12 : 16,
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -182,14 +171,15 @@ class _PrimarySolidButtonState extends State<PrimarySolidButton> {
                         ),
                       )
                     else if (widget.icon != null)
-                      Icon(widget.icon, size: 17, color: Colors.white),
+                      Icon(widget.icon, size: 16, color: Colors.white),
                     if (widget.icon != null || widget.isLoading)
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                     Text(
                       widget.label,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
+                        fontSize: 13,
                       ),
                     ),
                   ],
@@ -232,22 +222,19 @@ class FlatLineIconButton extends StatelessWidget {
           child: AnimatedContainer(
             duration: ImTokens.animFast,
             width: 64,
-            constraints: const BoxConstraints(minHeight: 58),
+            constraints: const BoxConstraints(minHeight: 56),
             padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
-              color: selected ? const Color(0xFF383838) : Colors.transparent,
-              border: selected
-                  ? const Border(
-                      left: BorderSide(color: ImTokens.wechatGreen, width: 3),
-                    )
-                  : null,
+              color: selected
+                  ? const Color(0xFF383838)
+                  : Colors.transparent,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(icon, size: 24, color: color),
                 if (label != null) ...[
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 4),
                   Text(
                     label!,
                     maxLines: 1,
@@ -255,7 +242,8 @@ class FlatLineIconButton extends StatelessWidget {
                     style: TextStyle(
                       color: color,
                       fontSize: 10,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      fontWeight:
+                          selected ? FontWeight.w500 : FontWeight.w400,
                     ),
                   ),
                 ],

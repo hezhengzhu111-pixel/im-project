@@ -3,18 +3,11 @@ name: P1 SIT Gate
 on:
   workflow_dispatch:
     inputs:
-      base_url:
-        description: Backend base URL
-        type: string
-        default: http://localhost:8082
-      db_url:
-        description: MySQL URL for plaintext scan
-        type: string
-        default: mysql://root:root123@127.0.0.1:3306/service_message_service_db
-      skip_p0_gate:
-        description: Skip nested P0 gate
-        type: boolean
-        default: false
+      profile:
+        description: Deployment profile
+        type: choice
+        options: [local, sit]
+        default: sit
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,11 +29,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          cache-directories: |
+            build/cache/cargo-target
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -48,18 +44,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python deps
-        run: pip install requests pymysql
+        run: pip install -r scripts/requirements.txt
 
       - name: Run P1 SIT gate
-        run: |
-          args=(
-            --base-url "${{ inputs.base_url }}"
-            --db-url "${{ inputs.db_url }}"
-          )
-          if [ "${{ inputs.skip_p0_gate }}" = "true" ]; then
-            args+=(--skip-p0-gate)
-          fi
-          python tests/sit/p1_sit_gate.py "${args[@]}"
+        run: python scripts/imctl.py test sit --profile ${{ inputs.profile }}
 
       - name: Upload P1 SIT artifacts
         if: always()

@@ -82,6 +82,18 @@ pub(crate) fn is_local_dev_or_test() -> bool {
     )
 }
 
+pub(crate) fn is_production() -> bool {
+    matches!(
+        env::var("APP_ENV")
+            .or_else(|_| env::var("IM_ENV"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "prod" | "production"
+    )
+}
+
 pub(crate) fn warn_if_example(name: &str, value: &str, example: &str) {
     if value.is_empty() {
         eprintln!("WARN: {name} is not set. Set it explicitly via environment variable.");
@@ -171,6 +183,9 @@ mod tests {
             file_video_max_size: 1_073_741_824,
             file_avatar_max_size: 5_242_880,
             request_body_limit: 1_082_130_432,
+            verification_sms_webhook_url: "https://sms.example.test/send".to_string(),
+            verification_email_webhook_url: "https://mail.example.test/send".to_string(),
+            verification_provider_token: "v".repeat(32),
             snowflake_node_id: 21,
             im_server_url: "http://127.0.0.1:8083".to_string(),
             im_server_ws_url: "ws://127.0.0.1:8083".to_string(),
@@ -192,6 +207,16 @@ mod tests {
     fn valid_config_passes_production_validation() {
         let cfg = valid_config();
         assert!(cfg.validate_production_secrets().is_ok());
+    }
+
+    #[test]
+    fn non_local_validation_allows_disabled_delivery_providers() {
+        let mut cfg = valid_config();
+        cfg.verification_sms_webhook_url.clear();
+        cfg.verification_email_webhook_url.clear();
+
+        assert!(cfg.validate_non_local_secrets().is_ok());
+        assert!(cfg.validate_production_secrets().is_err());
     }
 
     fn validation_error<T>(result: Result<T, String>, context: &str) -> anyhow::Result<String> {

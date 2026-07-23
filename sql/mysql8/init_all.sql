@@ -31,11 +31,32 @@ CREATE TABLE IF NOT EXISTS users (
   im_server_url VARCHAR(200) NULL COMMENT 'IM服务器地址',
   created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  phone_verified_at DATETIME NULL,
+  email_verified_at DATETIME NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_users_username (username),
+  UNIQUE KEY uk_users_phone (phone),
+  UNIQUE KEY uk_users_email (email),
   KEY idx_users_status (status),
   KEY idx_users_last_login (last_login_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户表';
+
+CREATE TABLE IF NOT EXISTS admin_operation_audit (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  request_id VARCHAR(64) NOT NULL,
+  operator_id BIGINT NOT NULL,
+  operator_username VARCHAR(128) NOT NULL,
+  action VARCHAR(64) NOT NULL,
+  target_type VARCHAR(32) NOT NULL,
+  target_id BIGINT NOT NULL,
+  reason VARCHAR(500) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_admin_audit_request (request_id),
+  KEY idx_admin_audit_operator_time (operator_id, created_time),
+  KEY idx_admin_audit_target_time (target_type, target_id, created_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Admin dangerous operation audit';
 
 CREATE TABLE IF NOT EXISTS im_friend (
   id BIGINT NOT NULL COMMENT '好友关系ID（雪花ID）',
@@ -569,6 +590,26 @@ CREATE TABLE IF NOT EXISTS moments_notification (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_user_id_created (user_id, created_at DESC),
     INDEX idx_user_id_read (user_id, is_read)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+USE service_file_service_db;
+
+CREATE TABLE IF NOT EXISTS file_metadata (
+    id BIGINT NOT NULL PRIMARY KEY,
+    filename VARCHAR(255) NOT NULL,
+    original_filename VARCHAR(255) NOT NULL,
+    file_type VARCHAR(32) NOT NULL,
+    content_type VARCHAR(128) NOT NULL,
+    size BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    url VARCHAR(1024) NOT NULL,
+    path VARCHAR(1024) NOT NULL,
+    status TINYINT NOT NULL DEFAULT 1 COMMENT '1=active, 0=deleted',
+    created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_file_path (path(255)),
+    KEY idx_file_user_created (user_id, created_time),
+    KEY idx_file_type_status (file_type, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

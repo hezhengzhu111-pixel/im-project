@@ -18,48 +18,24 @@ const MAX_SIMPLE_FIELD_LEN: usize = 128;
 const MAX_MUTED_CONVERSATIONS: usize = 1_024;
 
 pub async fn ensure_schema(db: &MySqlPool) -> Result<(), AppError> {
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS service_user_service_db.user_push_devices (
-           user_id BIGINT NOT NULL COMMENT '用户ID',
-           device_id VARCHAR(128) NOT NULL COMMENT '设备ID',
-           platform VARCHAR(16) NOT NULL COMMENT '平台：ANDROID/IOS',
-           fcm_token VARCHAR(2048) NOT NULL COMMENT 'FCM 设备令牌',
-           app_version VARCHAR(64) NULL COMMENT 'App 版本',
-           device_model VARCHAR(128) NULL COMMENT '设备型号',
-           os_version VARCHAR(64) NULL COMMENT '系统版本',
-           locale VARCHAR(32) NULL COMMENT '语言区域',
-           timezone VARCHAR(64) NULL COMMENT '时区',
-           token_version BIGINT NOT NULL DEFAULT 1 COMMENT 'Token 版本',
-           last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后活跃时间',
-           last_token_refresh_at DATETIME NULL COMMENT '最后 token 刷新时间',
-           disabled_at DATETIME NULL COMMENT '注销时间',
-           unregister_reason VARCHAR(32) NULL COMMENT '注销原因',
-           created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-           updated_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-           PRIMARY KEY (user_id, device_id),
-           KEY idx_user_push_devices_active (user_id, disabled_at, updated_time),
-           KEY idx_user_push_devices_token (fcm_token(191))
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户推送设备表'"#,
-    )
-    .execute(db)
-    .await?;
-
-    let push_settings_exists = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM information_schema.COLUMNS \
-         WHERE TABLE_SCHEMA = 'service_user_service_db' \
-           AND TABLE_NAME = 'user_settings' \
-           AND COLUMN_NAME = 'push_settings'",
+    let required_objects = sqlx::query_scalar::<_, i64>(
+        "SELECT \
+           (SELECT COUNT(*) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = 'service_user_service_db' \
+               AND TABLE_NAME = 'user_push_devices') + \
+           (SELECT COUNT(*) FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = 'service_user_service_db' \
+               AND TABLE_NAME = 'user_settings' \
+               AND COLUMN_NAME = 'push_settings')",
     )
     .fetch_one(db)
     .await?;
 
-    if push_settings_exists == 0 {
-        sqlx::query(
-            "ALTER TABLE service_user_service_db.user_settings \
-             ADD COLUMN push_settings JSON NULL COMMENT '推送设置'",
+    if required_objects != 2 {
+        return Err(anyhow::anyhow!(
+            "required push schema is missing; run database initialization and migrations"
         )
-        .execute(db)
-        .await?;
+        .into());
     }
 
     Ok(())

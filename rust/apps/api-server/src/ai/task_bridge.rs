@@ -1,7 +1,10 @@
+use crate::ai::crypto;
 use crate::config::AppConfig;
 use crate::error::AppError;
 use redis::aio::ConnectionManager;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
+
+const TASK_OWNER_TTL_SECONDS: u64 = 600;
 
 #[derive(Debug, Default)]
 pub enum TaskType {
@@ -57,29 +60,28 @@ pub async fn enqueue_task(
     if let Some(ref conv) = payload.conversation_id {
         fields.push(("conversationId".to_string(), conv.clone()));
     }
-    if let Some(ref provider) = payload.provider {
-        fields.push(("provider".to_string(), provider.clone()));
-    }
-    if let Some(ref key) = payload.decrypted_key {
-        fields.push(("key".to_string(), key.clone()));
-    }
-    if let Some(ref messages) = payload.messages_json {
-        fields.push(("messages".to_string(), messages.clone()));
-    }
-    if let Some(ref persona) = payload.persona {
-        fields.push(("persona".to_string(), persona.clone()));
-    }
+    let mut secure = Map::new();
+    insert_secure(&mut secure, "provider", payload.provider.as_deref());
+    insert_secure(&mut secure, "key", payload.decrypted_key.as_deref());
+    insert_secure(&mut secure, "messages", payload.messages_json.as_deref());
+    insert_secure(&mut secure, "persona", payload.persona.as_deref());
     if let Some(doc_id) = payload.doc_id {
         fields.push(("docId".to_string(), doc_id.to_string()));
     }
     if let Some(ref oss) = payload.oss_url {
         fields.push(("ossUrl".to_string(), oss.clone()));
     }
-    if let Some(ref query) = payload.query {
-        fields.push(("query".to_string(), query.clone()));
-    }
+    insert_secure(&mut secure, "query", payload.query.as_deref());
     if let Some(group_id) = payload.group_id {
         fields.push(("groupId".to_string(), group_id.to_string()));
+    }
+    if !secure.is_empty() {
+        let master_key = crypto::load_master_key(&config.ai_encryption_key_base64)?;
+        let plaintext = serde_json::to_string(&secure)?;
+        fields.push((
+            "securePayload".to_string(),
+            crypto::encrypt(&plaintext, &master_key)?,
+        ));
     }
 
     let mut cmd = redis::cmd("XADD");
@@ -97,7 +99,23 @@ pub async fn enqueue_task(
         .await
         .map_err(|e| AppError::Upstream(format!("failed to enqueue AI task: {e}")))?;
 
+    if task_id > 0 {
+        redis::cmd("SETEX")
+            .arg(format!("im:ai:task:owner:{task_id}"))
+            .arg(TASK_OWNER_TTL_SECONDS)
+            .arg(payload.user_id)
+            .query_async::<()>(redis)
+            .await
+            .map_err(|e| AppError::Upstream(format!("failed to store AI task owner: {e}")))?;
+    }
+
     Ok(task_id)
+}
+
+fn insert_secure(fields: &mut Map<String, Value>, name: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        fields.insert(name.to_string(), json!(value));
+    }
 }
 
 pub fn serialize_messages(messages: &[Value]) -> String {

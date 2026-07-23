@@ -9,6 +9,7 @@ use axum::{
 };
 use redis::aio::ConnectionManager;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -198,6 +199,28 @@ async fn register_and_login(app: &Router, username: &str, password: &str) -> Aut
     }
 }
 
+async fn replace_verification_code(user_id: i64, kind: &str, target: &str, code: &str) {
+    let redis_url = std::env::var("IM_CACHE_REDIS_URL")
+        .or_else(|_| std::env::var("REDIS_URL"))
+        .unwrap_or_else(|_| "redis://127.0.0.1:6379/0".to_string());
+    let client = redis::Client::open(redis_url).unwrap();
+    let mut connection = ConnectionManager::new(client).await.unwrap();
+    let target_hash = format!("{:x}", Sha256::digest(target.trim().as_bytes()));
+    let value_hash = format!(
+        "{:x}",
+        Sha256::digest(format!("{user_id}:{kind}:{}:{code}", target.trim()).as_bytes())
+    );
+    let key = format!("im:code:{user_id}:{kind}:{target_hash}");
+    let _: () = redis::cmd("SET")
+        .arg(key)
+        .arg(value_hash)
+        .arg("EX")
+        .arg(300)
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+}
+
 // ══════════════════════════════════════════════════════════════════
 // PUT /api/user/profile
 // ══════════════════════════════════════════════════════════════════
@@ -244,8 +267,7 @@ async fn test_update_nonexistent() {
         &json!({"nickname": "Ghost"}),
     )
     .await;
-    assert_eq!(resp.status, 200);
-    assert_eq!(resp.body["data"], true);
+    assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -266,9 +288,7 @@ async fn test_send_phone_code() {
     )
     .await;
     assert_eq!(resp.status, 200);
-    let code = resp.body["data"].as_str().unwrap();
-    assert_eq!(code.len(), 6);
-    assert!(code.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(resp.body["data"], "sent");
 }
 
 #[tokio::test]
@@ -285,9 +305,7 @@ async fn test_send_email_code() {
     )
     .await;
     assert_eq!(resp.status, 200);
-    let code = resp.body["data"].as_str().unwrap();
-    assert_eq!(code.len(), 6);
-    assert!(code.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(resp.body["data"], "sent");
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -309,7 +327,9 @@ async fn test_bind_phone_success() {
     )
     .await;
     assert_eq!(code_resp.status, 200);
-    let code = code_resp.body["data"].as_str().unwrap().to_string();
+    assert_eq!(code_resp.body["data"], "sent");
+    let code = "123456";
+    replace_verification_code(user.user_id, "phone", phone, code).await;
 
     let bind_resp = post(
         &app,
@@ -361,14 +381,17 @@ async fn test_bind_phone_reused_code() {
         &json!({"target": phone}),
     )
     .await;
-    let code = code_resp.body["data"].as_str().unwrap().to_string();
+    assert_eq!(code_resp.status, 200);
+    assert_eq!(code_resp.body["data"], "sent");
+    let code = "654321";
+    replace_verification_code(user.user_id, "phone", phone, code).await;
 
     // first bind succeeds
     let first = post(
         &app,
         "/api/user/phone/bind",
         Some(&user.token),
-        &json!({"phone": phone, "code": &code}),
+        &json!({"phone": phone, "code": code}),
     )
     .await;
     assert_eq!(first.status, 200);
@@ -378,7 +401,7 @@ async fn test_bind_phone_reused_code() {
         &app,
         "/api/user/phone/bind",
         Some(&user.token),
-        &json!({"phone": phone, "code": &code}),
+        &json!({"phone": phone, "code": code}),
     )
     .await;
     assert_eq!(second.status, 400);
@@ -428,26 +451,32 @@ async fn test_delete_account_wrong_password() {
 #[tokio::test]
 async fn test_search_by_username() {
     let app = create_test_app().await;
-    let username = unique_username("sa");
-    register(&app, &username, "Pass1234").await;
+    let (searcher_name, username) = unique_username_pair("sa");
+    let user = register_and_login(&app, &searcher_name, "Pass1234").await;
+    register_and_login(&app, &username, "Pass1234").await;
 
-    let resp = get(&app, &format!("/api/user/search?keyword={username}"), None).await;
+    let resp = get(
+        &app,
+        &format!("/api/user/search?keyword={username}"),
+        Some(&user.token),
+    )
+    .await;
     assert_eq!(resp.status, 200);
     let results = resp.body["data"].as_array().unwrap();
     assert!(!results.is_empty());
     assert!(results
         .iter()
-        .any(|u| u["username"].as_str() == Some(&username)));
+        .any(|u| u["username"].as_str() == Some(username.as_str())));
 }
 
 #[tokio::test]
 async fn test_search_empty_keyword() {
     let app = create_test_app().await;
+    let username = unique_username("se");
+    let user = register_and_login(&app, &username, "Pass1234").await;
 
-    let resp = get(&app, "/api/user/search?keyword=", None).await;
-    assert_eq!(resp.status, 200);
-    let results = resp.body["data"].as_array().unwrap();
-    assert!(results.is_empty());
+    let resp = get(&app, "/api/user/search?keyword=", Some(&user.token)).await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -892,4 +921,141 @@ async fn test_dismiss_by_non_owner() {
     )
     .await;
     assert_eq!(resp.status, 403);
+}
+
+// ══════════════════════════════════════════════════════════════════
+// POST /api/group/:group_id/remove-members
+// ══════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn test_remove_group_members_by_owner() {
+    let app = create_test_app().await;
+    let passwords = "Pass1234";
+    let owner = register_and_login(&app, &unique_username("rmo"), passwords).await;
+    let member = register_and_login(&app, &unique_username("rmm"), passwords).await;
+
+    let create_resp = post(
+        &app,
+        "/api/group/create",
+        Some(&owner.token),
+        &json!({"groupName": "RemoveGroup", "memberIds": [member.user_id]}),
+    )
+    .await;
+    let group_id: i64 = create_resp.body["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // verify member is in group
+    let members_resp = post(
+        &app,
+        "/api/group/members/list",
+        Some(&owner.token),
+        &json!({"groupId": group_id}),
+    )
+    .await;
+    assert_eq!(members_resp.status, 200);
+    let members = members_resp.body["data"]["members"].as_array().unwrap();
+    assert!(members.iter().any(|m| {
+        m["userId"].as_str().map(|s| s.parse::<i64>().ok()) == Some(Some(member.user_id))
+    }));
+
+    // owner removes member
+    let remove_resp = post(
+        &app,
+        &format!("/api/group/{group_id}/remove-members"),
+        Some(&owner.token),
+        &json!({"memberIds": [member.user_id]}),
+    )
+    .await;
+    assert_eq!(remove_resp.status, 200);
+    assert_eq!(remove_resp.body["data"], true);
+
+    // verify member no longer in group
+    let members_resp2 = post(
+        &app,
+        "/api/group/members/list",
+        Some(&owner.token),
+        &json!({"groupId": group_id}),
+    )
+    .await;
+    assert_eq!(members_resp2.status, 200);
+    let members2 = members_resp2.body["data"]["members"].as_array().unwrap();
+    assert!(!members2.iter().any(|m| {
+        m["userId"].as_str().map(|s| s.parse::<i64>().ok()) == Some(Some(member.user_id))
+    }));
+
+    // verify removed member cannot send group message
+    let send_resp = post(
+        &app,
+        "/api/message/send/group",
+        Some(&member.token),
+        &json!({"groupId": group_id, "content": "hello", "messageType": "TEXT"}),
+    )
+    .await;
+    assert_eq!(send_resp.status, 403);
+}
+
+#[tokio::test]
+async fn test_remove_group_members_by_non_admin() {
+    let app = create_test_app().await;
+    let passwords = "Pass1234";
+    let owner = register_and_login(&app, &unique_username("rnao"), passwords).await;
+    let member1 = register_and_login(&app, &unique_username("rnam1"), passwords).await;
+    let member2 = register_and_login(&app, &unique_username("rnam2"), passwords).await;
+
+    let create_resp = post(
+        &app,
+        "/api/group/create",
+        Some(&owner.token),
+        &json!({"groupName": "RemoveGroup2", "memberIds": [member1.user_id, member2.user_id]}),
+    )
+    .await;
+    let group_id: i64 = create_resp.body["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // regular member tries to remove another member
+    let remove_resp = post(
+        &app,
+        &format!("/api/group/{group_id}/remove-members"),
+        Some(&member1.token),
+        &json!({"memberIds": [member2.user_id]}),
+    )
+    .await;
+    assert_eq!(remove_resp.status, 403);
+}
+
+#[tokio::test]
+async fn test_remove_group_owner_forbidden() {
+    let app = create_test_app().await;
+    let passwords = "Pass1234";
+    let owner = register_and_login(&app, &unique_username("rmof"), passwords).await;
+    let member = register_and_login(&app, &unique_username("rmom"), passwords).await;
+
+    let create_resp = post(
+        &app,
+        "/api/group/create",
+        Some(&owner.token),
+        &json!({"groupName": "RemoveOwnerGroup", "memberIds": [member.user_id]}),
+    )
+    .await;
+    let group_id: i64 = create_resp.body["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // member tries to remove owner
+    let remove_resp = post(
+        &app,
+        &format!("/api/group/{group_id}/remove-members"),
+        Some(&member.token),
+        &json!({"memberIds": [owner.user_id]}),
+    )
+    .await;
+    assert_eq!(remove_resp.status, 403);
 }

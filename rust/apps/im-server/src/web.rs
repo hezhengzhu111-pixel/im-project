@@ -4,7 +4,7 @@ use crate::dto::{
     InternalPushRequest, ReadyResponse,
 };
 use crate::error::AppError;
-use crate::security::{validate_gateway_ws_identity, validate_internal_signature};
+use crate::security::{validate_gateway_ws_request, validate_internal_request};
 use crate::service::ImService;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -56,7 +56,7 @@ async fn user_offline(
     Path(user_id): Path<String>,
     body: Bytes,
 ) -> Result<Json<ApiResponse<String>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, service.config())?;
+    validate_internal_request(&service, &headers, "POST", uri.path(), &body).await?;
     service.user_offline(&user_id).await;
     Ok(Json(ApiResponse::success(
         "user offline success".to_string(),
@@ -70,7 +70,7 @@ async fn touch_heartbeat(
     Path(user_id): Path<String>,
     body: Bytes,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, service.config())?;
+    validate_internal_request(&service, &headers, "POST", uri.path(), &body).await?;
     let touched = service.touch_user_heartbeat(&user_id).await;
     if touched {
         Ok(Json(ApiResponse::success_message(
@@ -109,7 +109,7 @@ async fn online_status_impl(
     uri: axum::http::Uri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<HashMap<String, bool>>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, service.config())?;
+    validate_internal_request(&service, &headers, "POST", uri.path(), &body).await?;
     let user_ids: Vec<String> = serde_json::from_slice(&body)?;
     if user_ids.is_empty() {
         return Ok(Json(ApiResponse::error(500, "userIds cannot be empty")));
@@ -127,7 +127,7 @@ async fn internal_push(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, service.config())?;
+    validate_internal_request(&service, &headers, "POST", uri.path(), &body).await?;
     let request: InternalPushRequest = serde_json::from_slice(&body)?;
     if request.kind.trim().is_empty() {
         return Ok(Json(ApiResponse::error(400, "push type cannot be empty")));
@@ -151,7 +151,7 @@ async fn internal_push_batch(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Json<ApiResponse<InternalPushBatchResult>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, service.config())?;
+    validate_internal_request(&service, &headers, "POST", uri.path(), &body).await?;
     let request: InternalPushBatchRequest = serde_json::from_slice(&body)?;
     if request.user_ids.is_empty() {
         return Ok(Json(ApiResponse::error(400, "userIds cannot be empty")));
@@ -194,7 +194,7 @@ async fn websocket(
         }
     };
 
-    let gateway_identity = match validate_gateway_ws_identity(&headers, service.config()) {
+    let gateway_identity = match validate_gateway_ws_request(&service, &headers).await {
         Ok(identity) => Some(identity),
         Err(err) => {
             tracing::debug!(error = %err, user_id = %path_user_id, "websocket gateway auth absent or rejected; falling back to ws ticket identity");

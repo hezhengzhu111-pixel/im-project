@@ -1,16 +1,17 @@
 package com.im.ai.security;
 
-import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -18,6 +19,13 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class InternalSignatureFilterTest {
 
@@ -25,11 +33,18 @@ class InternalSignatureFilterTest {
 
     private InternalSignatureFilter filter;
     private NonceCache nonceCache;
+    private ValueOperations<String, String> values;
     private boolean chainCalled;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() throws Exception {
-        nonceCache = new NonceCache();
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class)))
+                .thenReturn(true, false);
+        nonceCache = new NonceCache(redis);
         filter = new InternalSignatureFilter();
 
         // Inject fields via reflection
@@ -40,6 +55,10 @@ class InternalSignatureFilterTest {
         var skewField = InternalSignatureFilter.class.getDeclaredField("maxSkewMs");
         skewField.setAccessible(true);
         skewField.set(filter, 300_000L);
+
+        var maxBodyField = InternalSignatureFilter.class.getDeclaredField("maxBodyBytes");
+        maxBodyField.setAccessible(true);
+        maxBodyField.set(filter, 1024);
 
         var nonceField = InternalSignatureFilter.class.getDeclaredField("nonceCache");
         nonceField.setAccessible(true);
@@ -78,7 +97,7 @@ class InternalSignatureFilterTest {
         String nonce = UUID.randomUUID().toString();
         request.addHeader("X-Internal-Timestamp", String.valueOf(ts));
         request.addHeader("X-Internal-Nonce", nonce);
-        request.addHeader("X-Internal-Signature", "bad-signature-value");
+        request.addHeader("X-Internal-Signature", "A".repeat(43));
 
         MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -86,6 +105,25 @@ class InternalSignatureFilterTest {
 
         assertEquals(403, response.getStatus());
         assertFalse(chainCalled);
+        verify(values, never()).setIfAbsent(anyString(), eq("1"), any(Duration.class));
+    }
+
+    @Test
+    void oversizedSignedBodyReturns413() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRequestURI("/api/ai/internal/test-key");
+        request.setMethod("POST");
+        request.setContent(new byte[1025]);
+        request.addHeader("X-Internal-Timestamp", String.valueOf(System.currentTimeMillis()));
+        request.addHeader("X-Internal-Nonce", UUID.randomUUID().toString());
+        request.addHeader("X-Internal-Signature", "A".repeat(43));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilterInternal(request, response, (req, resp) -> chainCalled = true);
+
+        assertEquals(413, response.getStatus());
+        assertFalse(chainCalled);
+        verify(values, never()).setIfAbsent(anyString(), eq("1"), any(Duration.class));
     }
 
     @Test
@@ -148,8 +186,6 @@ class InternalSignatureFilterTest {
         request1.addHeader("X-Internal-Signature", signature);
 
         MockHttpServletResponse response1 = new MockHttpServletResponse();
-        boolean firstChainCalled = false;
-
         filter.doFilterInternal(request1, response1, (req, resp) -> {});
 
         assertEquals(200, response1.getStatus());

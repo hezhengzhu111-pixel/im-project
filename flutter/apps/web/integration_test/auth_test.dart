@@ -83,10 +83,19 @@ class _MockWsClient implements WsClientPort {
 
   @override
   bool get isConnected => false;
+
+  @override
+  void dispose() {}
 }
 
 /// Mock 实现：HttpClientPort
 class _MockHttpClient implements HttpClientPort {
+  @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {}
+
   @override
   Future<ApiResponse<T>> get<T>(
     String path, {

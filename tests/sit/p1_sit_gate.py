@@ -3,19 +3,17 @@
 
 This script orchestrates local or manual-CI SIT:
   - verifies Docker / Flutter / Rust prerequisites;
-  - optionally starts runtime compose (build/runtime/compose/docker-compose.generated.yml);
+  - uses imctl to deploy stack and run database migrations;
   - waits for api-server health;
-  - runs SQL migrations through the compose migrate service;
   - builds the Rust E2EE FFI;
   - runs the P0 gate;
   - runs P1 staged SIT scripts when present;
   - writes summary, logs, and plaintext-scan reports under build/reports/test/.
 
 Gate semantics:
-  - fail_count > 0                            → exit 1
-  - pending_count > 0 without --allow-pending → exit 1
-  - allowed-pending is NOT valid for P1 sign-off (explicitly annotated)
-  - all pass                                  → exit 0
+  - fail_count > 0    → exit 1
+  - pending_count > 0  → exit 1
+  - all pass           → exit 0
 """
 
 from __future__ import annotations
@@ -153,7 +151,6 @@ def p1_stage_scripts() -> list[tuple[str, Path]]:
 def write_summary(
     results: list[StepResult],
     artifact_dir: Path,
-    allow_pending: bool = False,
 ) -> int:
     """Write summary.md and compute exit code.
 
@@ -161,22 +158,17 @@ def write_summary(
       - pass
       - fail
       - pending          (script doesn't exist yet)
-      - allowed-pending  (missing script with --allow-pending)
-      - allowed-fail     (explicitly allowed failure)
 
     Exit code logic:
-      - fail_count > 0                                          → 1
-      - pending_count > 0 without --allow-pending               → 1
-      - allowed_pending_count > 0 WITH --allow-pending          → 1 (NOT VALID FOR P1)
-      - all pass                                                → 0
+      - fail_count > 0    → 1
+      - pending_count > 0  → 1
+      - all pass           → 0
     """
     summary_path = artifact_dir / "summary.md"
 
     fail_count = sum(1 for r in results if r.status == "fail")
     pass_count = sum(1 for r in results if r.status == "pass")
     pending_count = sum(1 for r in results if r.status == "pending")
-    allowed_pending_count = sum(1 for r in results if r.status == "allowed-pending")
-    allowed_fail_count = sum(1 for r in results if r.status == "allowed-fail")
 
     # Write summary.json for machine-readable results
     summary_json = {
@@ -184,8 +176,6 @@ def write_summary(
         "pass": pass_count,
         "fail": fail_count,
         "pending": pending_count,
-        "allowed_pending": allowed_pending_count,
-        "allowed_fail": allowed_fail_count,
         "valid_for_p1_signoff": True,
     }
 
@@ -193,18 +183,12 @@ def write_summary(
         out.write("# P1 SIT Summary\n\n")
         out.write(f"generated={datetime.now(timezone.utc).isoformat()}\n\n")
 
-        if allow_pending and allowed_pending_count > 0:
-            out.write("> **NOT VALID FOR P1 SIGN-OFF**\n")
-            out.write("> --allow-pending was passed; pending scripts do NOT count as pass.\n\n")
-
         out.write("## Status Counts\n\n")
         out.write(f"| status | count |\n")
         out.write(f"| --- | ---: |\n")
         out.write(f"| pass | {pass_count} |\n")
         out.write(f"| fail | {fail_count} |\n")
         out.write(f"| pending | {pending_count} |\n")
-        out.write(f"| allowed-pending | {allowed_pending_count} |\n")
-        out.write(f"| allowed-fail | {allowed_fail_count} |\n")
         out.write("\n")
 
         out.write("## Steps\n\n")
@@ -236,18 +220,12 @@ def write_summary(
         summary_json["overall_status"] = "FAIL"
         summary_json["valid_for_p1_signoff"] = False
         print("\nP1 SIT GATE: FAIL (failures present)")
-    elif pending_count > 0 and not allow_pending:
+    elif pending_count > 0:
         gate_status = "FAIL"
         exit_code = 1
         summary_json["overall_status"] = "FAIL"
         summary_json["valid_for_p1_signoff"] = False
-        print("\nP1 SIT GATE: FAIL (pending scripts without --allow-pending)")
-    elif allowed_pending_count > 0:
-        gate_status = "FAIL"
-        exit_code = 1
-        summary_json["overall_status"] = "FAIL"
-        summary_json["valid_for_p1_signoff"] = False
-        print("\nP1 SIT GATE: NOT VALID FOR P1 SIGN-OFF (allowed-pending)")
+        print("\nP1 SIT GATE: FAIL (pending scripts)")
     else:
         print("\nP1 SIT GATE: PASS")
 
@@ -286,27 +264,25 @@ def check_required_scripts(artifact_dir: Path) -> list[StepResult]:
     return results
 
 
+def _get_runtime_context():
+    """Get runtime context from deployment system."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from deploy_system.context import load_context
+    return load_context("sit")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run P1 staged SIT gate")
-    parser.add_argument("--base-url", default=os.environ.get("IM_API_BASE", "http://localhost:8082"))
-    parser.add_argument(
-        "--db-url",
-        default=os.environ.get(
-            "IM_DB_URL",
-            "mysql://root:root123@127.0.0.1:3306/service_message_service_db",
-        ),
-    )
-    parser.add_argument("--compose-file", default=str(RUNTIME_COMPOSE))
+    parser.add_argument("--base-url", default=None, help="API base URL (auto-derived from runtime context if not set)")
+    parser.add_argument("--db-url", default=None, help="Database URL (auto-derived from runtime context if not set)")
     parser.add_argument("--artifact-dir", default=None)
-    parser.add_argument("--skip-compose", action="store_true")
-    parser.add_argument("--skip-p0-gate", action="store_true")
     parser.add_argument("--health-timeout", type=int, default=180)
-    parser.add_argument(
-        "--allow-pending",
-        action="store_true",
-        help="Allow pending (missing) scripts without blocking; NOT VALID FOR P1 SIGN-OFF",
-    )
     args = parser.parse_args()
+
+    # Auto-derive URLs from runtime context if not provided
+    ctx = _get_runtime_context()
+    base_url = args.base_url or ctx.api_base
+    db_url = args.db_url or ctx.db_url
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     artifact_dir = Path(args.artifact_dir) if args.artifact_dir else DEFAULT_ARTIFACT_ROOT / timestamp
@@ -318,44 +294,56 @@ def main() -> int:
         missing_log = artifact_dir / "missing-prerequisites.log"
         missing_log.write_text("\n".join(missing) + "\n", encoding="utf-8")
         results.append(StepResult("prerequisites", "fail", 1, str(missing_log)))
-        return write_summary(results, artifact_dir, args.allow_pending)
+        return write_summary(results, artifact_dir)
     results.append(StepResult("prerequisites", "pass", 0, str(artifact_dir / "summary.md")))
 
-    # Check required P1 scripts exist. Missing → fail (unless --allow-pending).
+    # Check required P1 scripts exist. Missing → fail.
     required_results = check_required_scripts(artifact_dir)
     for rr in required_results:
-        if rr.status == "fail":
-            if args.allow_pending:
-                rr.status = "allowed-pending"
-            results.append(rr)
-        else:
-            results.append(rr)
+        results.append(rr)
 
-    compose_file = Path(args.compose_file)
-    compose = compose_cmd(compose_file)
-    if not args.skip_compose:
-        results.append(
-            run_command(
-                "compose up",
-                [*compose, "up", "-d", "--build", "im-mysql", "im-redis", "im-db-migrate", "im-api-server"],
-                ROOT,
-                artifact_dir,
-                timeout=1800,
-            )
-        )
+    # Use deployment system for middleware + database (no direct compose calls)
+    deploy_result = run_command(
+        "deploy stack",
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "imctl.py"),
+            "--profile",
+            ctx.profile,
+            "up",
+        ],
+        ROOT,
+        artifact_dir,
+        timeout=1800,
+    )
+    results.append(deploy_result)
+    if deploy_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
-    results.append(wait_for_health(args.base_url, args.health_timeout, artifact_dir))
+    # Run database migrations through imctl
+    migration_result = run_command(
+        "database migrate",
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "imctl.py"),
+            "--profile",
+            ctx.profile,
+            "advanced",
+            "db",
+            "migrate",
+        ],
+        ROOT,
+        artifact_dir,
+        timeout=300,
+    )
+    results.append(migration_result)
+    if migration_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
-    if not args.skip_compose:
-        results.append(
-            run_command(
-                "run migrations",
-                [*compose, "run", "--rm", "im-db-migrate"],
-                ROOT,
-                artifact_dir,
-                timeout=300,
-            )
-        )
+    health_result = wait_for_health(base_url, args.health_timeout, artifact_dir)
+    results.append(health_result)
+    if health_result.status == "fail":
+        return write_summary(results, artifact_dir)
 
     # Sync source to isolated build/work before cargo build
     ensure_work_workspace()
@@ -372,38 +360,37 @@ def main() -> int:
         )
     )
 
-    if not args.skip_p0_gate:
-        results.append(
-            run_command(
-                "p0 gate (pr-fast)",
-                [
-                    sys.executable,
-                    str(Path(__file__).resolve().parents[1] / "test.py"),
-                    "pr-fast",
-                ],
-                ROOT,
-                artifact_dir,
-                timeout=3600,
-            )
+    # Run P0 gate (pr-fast)
+    results.append(
+        run_command(
+            "p0 gate (pr-fast)",
+            [
+                sys.executable,
+                str(Path(__file__).resolve().parents[1] / "test.py"),
+                "pr-fast",
+            ],
+            ROOT,
+            artifact_dir,
+            timeout=3600,
         )
+    )
 
     for name, script in p1_stage_scripts():
         if not script.exists():
             log_path = artifact_dir / f"{slug(name)}.log"
-            actual_status = "allowed-pending" if args.allow_pending else "fail"
             msg = f"pending: {script} is not implemented yet\n"
-            if not args.allow_pending:
-                msg += "This is a P1-required stage script. Missing → FAIL.\n"
-                msg += "Re-run with --allow-pending to allow (NOT VALID FOR P1 SIGN-OFF).\n"
+            msg += "This is a P1-required stage script. Missing → FAIL.\n"
             log_path.write_text(msg, encoding="utf-8")
-            results.append(StepResult(name, actual_status, 1, str(log_path)))
+            results.append(StepResult(name, "fail", 1, str(log_path)))
             continue
-        cmd = [sys.executable, str(script), "--base-url", args.base_url]
-        if "scan" in name or "private single-device" in name:
-            cmd.extend(["--db-url", args.db_url])
+        cmd = [sys.executable, str(script), "--base-url", base_url]
+        # Every P0/P1 stage accepts --db-url and contains scenario-specific
+        # plaintext/private-key assertions. Do not allow a formal SIT sign-off
+        # to silently skip those checks.
+        cmd.extend(["--db-url", db_url])
         results.append(run_command(name, cmd, ROOT, artifact_dir, timeout=600))
 
-    return write_summary(results, artifact_dir, args.allow_pending)
+    return write_summary(results, artifact_dir)
 
 
 if __name__ == "__main__":

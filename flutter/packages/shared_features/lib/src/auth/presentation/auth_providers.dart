@@ -37,6 +37,7 @@ final authStateProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
     ref.watch(httpClientProvider),
     ref.watch(analyticsProvider),
     ref.watch(sentMessageCacheProvider),
+    ref.watch(secureStorageProvider),
   );
 });
 

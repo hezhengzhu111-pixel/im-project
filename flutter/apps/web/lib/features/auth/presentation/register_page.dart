@@ -9,7 +9,6 @@ import 'package:im_web/core/forms/validators.dart';
 import 'package:im_web/features/auth/presentation/widgets/auth_card.dart';
 import 'package:im_web/features/auth/presentation/widgets/gradient_button.dart';
 import 'package:im_web/features/auth/presentation/widgets/agreement_dialog.dart';
-import 'package:im_web/core/theme/glass_theme.dart';
 import 'package:im_web/l10n/app_localizations.dart';
 import 'package:im_web/widgets/validated_form.dart';
 import 'package:im_web/widgets/validated_form_field.dart';
@@ -99,13 +98,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
         ],
       ),
       FormFieldSchema(
-        name: 'email',
-        validators: [
-          FormValidators.required(loc.validationRequired),
-          FormValidators.email(loc.validationEmailInvalid),
-        ],
-      ),
-      FormFieldSchema(
         name: 'password',
         validators: [
           FormValidators.required(loc.validationRequired),
@@ -139,6 +131,8 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
         return loc.authServerError;
       case AuthErrorCode.tooManyRequests:
         return loc.authTooManyRequests;
+      case AuthErrorCode.accountLocked:
+        return loc.authAccountLocked;
       case AuthErrorCode.unknown:
         return loc.authUnknownError;
     }
@@ -212,15 +206,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
           const SizedBox(height: 16),
           ValidatedFormField(
             controller: _formController,
-            name: 'email',
-            label: loc.registerEmail,
-            icon: Icons.email,
-            keyboardType: TextInputType.emailAddress,
-            textInputAction: TextInputAction.next,
-          ),
-          const SizedBox(height: 16),
-          ValidatedFormField(
-            controller: _formController,
             name: 'password',
             label: loc.loginPassword,
             icon: Icons.lock,
@@ -265,7 +250,7 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
                       onTap: () => AgreementDialog.show(
                         context,
                         loc.registerUserAgreement,
-                        userAgreementContent,
+                        loc.registerUserAgreementContent,
                       ),
                       child: Text(
                         loc.registerUserAgreement,
@@ -284,7 +269,7 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
                       onTap: () => AgreementDialog.show(
                         context,
                         loc.registerPrivacyPolicy,
-                        privacyPolicyContent,
+                        loc.registerPrivacyPolicyContent,
                       ),
                       child: Text(
                         loc.registerPrivacyPolicy,
@@ -333,7 +318,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage>
     final values = _formController.values;
     await ref.read(authStateProvider.notifier).register(
           values['username']!.trim(),
-          values['email']!.trim(),
           values['password']!,
         );
     if (!mounted) return;

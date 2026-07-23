@@ -22,7 +22,7 @@ pub(crate) fn store_knowledge_file(
     std::fs::create_dir_all(&dir).map_err(AppError::Io)?;
     let path = dir.join(&safe_name);
     std::fs::write(&path, data).map_err(AppError::Io)?;
-    let url = format!("/files/knowledge/{}/{}", date, safe_name);
+    let url = static_file_url("knowledge", &date, &safe_name);
     let size = i64::try_from(data.len())
         .map_err(|_| AppError::BadRequest("file too large".to_string()))?;
     Ok(KnowledgeFileSaved { url, size })
@@ -184,7 +184,7 @@ pub(crate) async fn delete_file(
     );
     match fs::remove_file(&path).await {
         Ok(()) => {
-            delete_metadata(&state, &request).await;
+            delete_metadata(&state, &request).await?;
             Ok(Json(ApiResponse::success(true)))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

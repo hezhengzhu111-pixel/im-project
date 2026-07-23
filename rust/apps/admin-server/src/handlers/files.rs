@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -8,6 +8,7 @@ use sqlx::Column;
 use sqlx::Row;
 
 use crate::error::AppError;
+use crate::internal_client::{action_payload, post_admin_action};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -30,41 +31,42 @@ pub async fn list_files(
     State(state): State<AppState>,
     Query(query): Query<FileListQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let page_num = query.page_num.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(20);
-    let offset = (page_num - 1) * page_size;
-
-    let mut sql = String::from(
-        "SELECT id, filename, file_type, size, user_id, url, path, status, created_time
-         FROM file_metadata WHERE 1=1",
+    let page_num = query.page_num.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = i64::from((page_num - 1) * page_size);
+    let page_size = i64::from(page_size);
+    let filter = " FROM file_metadata WHERE (? IS NULL OR id = ?) \
+        AND (? IS NULL OR user_id = ?) \
+        AND (? IS NULL OR file_type = ?) \
+        AND (? IS NULL OR LOCATE(?, filename) > 0)";
+    let select_sql = format!(
+        "SELECT id, filename, file_type, size, user_id, url, path, status, created_time{filter} ORDER BY created_time DESC LIMIT ? OFFSET ?"
     );
-    let mut count_sql = String::from("SELECT COUNT(*) as total FROM file_metadata WHERE 1=1");
-
-    if let Some(id) = query.id {
-        sql.push_str(&format!(" AND id = {}", id));
-        count_sql.push_str(&format!(" AND id = {}", id));
-    }
-    if let Some(user_id) = query.user_id {
-        sql.push_str(&format!(" AND user_id = {}", user_id));
-        count_sql.push_str(&format!(" AND user_id = {}", user_id));
-    }
-    if let Some(ref file_type) = query.file_type {
-        sql.push_str(&format!(" AND file_type = '{}'", file_type));
-        count_sql.push_str(&format!(" AND file_type = '{}'", file_type));
-    }
-    if let Some(ref filename) = query.filename {
-        sql.push_str(&format!(" AND filename LIKE '%{}%'", filename));
-        count_sql.push_str(&format!(" AND filename LIKE '%{}%'", filename));
-    }
-
-    sql.push_str(&format!(
-        " ORDER BY created_time DESC LIMIT {} OFFSET {}",
-        page_size, offset
-    ));
-
-    let rows = sqlx::query(&sql).fetch_all(&state.file_db).await?;
-
-    let count: (i64,) = sqlx::query_as(&count_sql).fetch_one(&state.file_db).await?;
+    let count_sql = format!("SELECT COUNT(*){filter}");
+    let rows = sqlx::query(&select_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.user_id)
+        .bind(query.user_id)
+        .bind(query.file_type.as_deref())
+        .bind(query.file_type.as_deref())
+        .bind(query.filename.as_deref())
+        .bind(query.filename.as_deref())
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(&state.file_db)
+        .await?;
+    let count: (i64,) = sqlx::query_as(&count_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.user_id)
+        .bind(query.user_id)
+        .bind(query.file_type.as_deref())
+        .bind(query.file_type.as_deref())
+        .bind(query.filename.as_deref())
+        .bind(query.filename.as_deref())
+        .fetch_one(&state.file_db)
+        .await?;
 
     let files: Vec<Value> = rows
         .iter()
@@ -181,26 +183,14 @@ pub async fn get_storage_stats(State(state): State<AppState>) -> Result<Json<Val
 // POST /api/admin/files/{id}/delete
 pub async fn delete_file(
     State(state): State<AppState>,
+    Extension(identity): Extension<crate::auth::AdminIdentity>,
     Path(file_id): Path<i64>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let url = format!(
-        "{}/api/admin/files/{}/delete",
-        state.config.api_server_url, file_id
-    );
-    let response = state
-        .http
-        .post(&url)
-        .json(&json!({ "reason": req.reason }))
-        .send()
-        .await?;
-
-    if response.status().is_success() {
-        Ok(Json(json!({
-            "success": true,
-            "message": "File deleted"
-        })))
-    } else {
-        Err(AppError::Upstream("Failed to delete file".to_string()))
-    }
+    let path = format!("/api/admin/internal/files/{file_id}/delete");
+    post_admin_action(&state, &path, action_payload(&identity, &req.reason)?).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "File deleted"
+    })))
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:im_core/core.dart';
@@ -8,22 +9,29 @@ import 'package:im_core/core.dart';
 /// Unlike the web adapter which uses cookies, the desktop adapter stores
 /// and sends auth tokens via the Authorization header.
 class DesktopNetworkService implements HttpClientPort {
-  DesktopNetworkService({required String baseUrl})
-      : _dio = Dio(BaseOptions(
+  DesktopNetworkService({required String baseUrl, SecureStoragePort? secureStorage})
+      : _baseUrl = baseUrl,
+        _dio = Dio(BaseOptions(
           baseUrl: baseUrl,
-          headers: {'Content-Type': 'application/json'},
+          connectTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 30),
+          sendTimeout: const Duration(seconds: 30),
         )) {
-    _authInterceptor = _AuthInterceptor(_dio);
+    _authInterceptor = _AuthInterceptor(_dio, secureStorage);
     _dio.interceptors.addAll([
       _authInterceptor,
-      LogInterceptor(requestBody: true, responseBody: true),
     ]);
   }
 
   final Dio _dio;
+  final String _baseUrl;
   late final _AuthInterceptor _authInterceptor;
 
+  @override
+  String get baseUrl => _baseUrl;
+
   /// Update the auth token used for subsequent requests.
+  @override
   void setAuthToken(String? token) => _authInterceptor.setAuthToken(token);
 
   @override
@@ -45,7 +53,8 @@ class DesktopNetworkService implements HttpClientPort {
     dynamic body,
     required T Function(Map<String, dynamic>) fromJson,
   }) async {
-    final response = await _dio.post<Map<String, dynamic>>(path, data: body);
+    final data = _prepareBody(body);
+    final response = await _dio.post<Map<String, dynamic>>(path, data: data);
     return _parseResponse(response, fromJson);
   }
 
@@ -72,6 +81,32 @@ class DesktopNetworkService implements HttpClientPort {
       queryParameters: queryParameters,
     );
     return _parseResponse(response, fromJson);
+  }
+
+  /// Converts body to FormData if it contains binary data (Uint8List).
+  /// Dio on native platforms does not auto-detect binary in Maps.
+  /// Ensures MultipartFile has a filename (required by the backend).
+  dynamic _prepareBody(dynamic body) {
+    if (body is Map<String, dynamic>) {
+      final hasBinary = body.values.any((v) => v is Uint8List);
+      if (hasBinary) {
+        final map = <String, dynamic>{};
+        for (final entry in body.entries) {
+          if (entry.value is Uint8List) {
+            final fileName = body['fileName'] as String? ?? 'file';
+            map[entry.key] = MultipartFile.fromBytes(
+              entry.value as Uint8List,
+              filename: fileName,
+            );
+          } else if (entry.key != 'fileName') {
+            // fileName is embedded in MultipartFile, skip as separate field
+            map[entry.key] = entry.value;
+          }
+        }
+        return FormData.fromMap(map);
+      }
+    }
+    return body;
   }
 
   ApiResponse<T> _parseResponse<T>(
@@ -122,26 +157,67 @@ class DesktopNetworkService implements HttpClientPort {
 }
 
 class _AuthInterceptor extends Interceptor {
-  _AuthInterceptor(this._dio);
+  _AuthInterceptor(this._dio, this._secureStorage) {
+    _loadTokenFromStorage();
+  }
   final Dio _dio;
+  final SecureStoragePort? _secureStorage;
   bool _isRefreshing = false;
   final List<Completer<void>> _refreshQueue = [];
   String? _authToken;
 
-  /// Update the stored auth token. Pass `null` to clear.
-  void setAuthToken(String? token) => _authToken = token;
+  /// Pre-load token from secure storage into memory cache.
+  Future<void> _loadTokenFromStorage() async {
+    try {
+      final secureStorage = _secureStorage;
+      if (secureStorage != null) {
+        _authToken = await secureStorage.read('access_token');
+      }
+    } catch (_) {}
+  }
+
+  /// Update the stored auth token. Call after login/refresh.
+  void setAuthToken(String? token) {
+    _authToken = token;
+  }
 
   @override
   void onRequest(
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
-    // Token-based auth: attach Authorization header if available.
-    final token = _authToken;
-    if (token != null && token.isNotEmpty) {
-      options.headers['Authorization'] = 'Bearer $token';
+    if (options.path == AuthEndpoints.refresh) {
+      final refreshToken = await _secureStorage?.read('refresh_token');
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        options.headers['Authorization'] = 'Bearer $refreshToken';
+      }
+    } else if (_authToken case final authToken?
+        when authToken.isNotEmpty) {
+      options.headers['Authorization'] = 'Bearer $authToken';
+    } else {
+      await _loadTokenFromStorage();
+      if (_authToken case final authToken? when authToken.isNotEmpty) {
+        options.headers['Authorization'] = 'Bearer $authToken';
+      }
+    }
+    if (options.path == UserEndpoints.logout) {
+      final refreshToken = await _secureStorage?.read('refresh_token');
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        options.headers['x-refresh-token'] = refreshToken;
+      }
     }
     handler.next(options);
+  }
+
+  @override
+  void onResponse(
+    Response<dynamic> response,
+    ResponseInterceptorHandler handler,
+  ) async {
+    if (response.requestOptions.path == AuthEndpoints.refresh) {
+      await _storeTokenResponse(response.data);
+    }
+    handler.next(response);
   }
 
   @override
@@ -163,6 +239,10 @@ class _AuthInterceptor extends Interceptor {
         }
 
         try {
+          if (_authToken != null) {
+            err.requestOptions.headers['Authorization'] =
+                'Bearer $_authToken';
+          }
           final retryResponse = await _dio.fetch(err.requestOptions);
           handler.resolve(retryResponse);
           return;
@@ -184,6 +264,9 @@ class _AuthInterceptor extends Interceptor {
         }
         _refreshQueue.clear();
 
+        if (_authToken != null) {
+          err.requestOptions.headers['Authorization'] = 'Bearer $_authToken';
+        }
         final retryResponse = await _dio.fetch(err.requestOptions);
         handler.resolve(retryResponse);
       } catch (e, st) {
@@ -191,6 +274,9 @@ class _AuthInterceptor extends Interceptor {
           completer.completeError(e, st);
         }
         _refreshQueue.clear();
+        _authToken = null;
+        await _secureStorage?.delete('access_token');
+        await _secureStorage?.delete('refresh_token');
         handler.next(err);
       } finally {
         _isRefreshing = false;
@@ -206,5 +292,22 @@ class _AuthInterceptor extends Interceptor {
         path == UserEndpoints.login ||
         path == UserEndpoints.register ||
         path == UserEndpoints.logout;
+  }
+
+  Future<void> _storeTokenResponse(dynamic body) async {
+    if (body is! Map<String, dynamic> ||
+        body['data'] is! Map<String, dynamic>) {
+      return;
+    }
+    final tokenData = body['data'] as Map<String, dynamic>;
+    final accessToken = tokenData['accessToken'] as String?;
+    final refreshToken = tokenData['refreshToken'] as String?;
+    if (accessToken != null && accessToken.isNotEmpty) {
+      _authToken = accessToken;
+      await _secureStorage?.write('access_token', accessToken);
+    }
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await _secureStorage?.write('refresh_token', refreshToken);
+    }
   }
 }

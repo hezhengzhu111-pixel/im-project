@@ -15,7 +15,7 @@ Verifies the complete One-Time Pre-Key lifecycle against a running backend:
 Usage:
     python tests/p1/p1_opk_lifecycle.py \
         --base-url http://localhost:8082 \
-        --db-url mysql://root:root123@127.0.0.1:3306/service_message_service_db
+        --db-url mysql://root:<password>@127.0.0.1:3306/service_message_service_db
 
 No private keys, tokens, or secrets are printed.
 """
@@ -36,6 +36,7 @@ from dataclasses import dataclass
 import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "e2e"))
 from e2ee_rust_bridge import RustE2eeEngine
 from e2ee_stores import SessionStore, KeyStore
 

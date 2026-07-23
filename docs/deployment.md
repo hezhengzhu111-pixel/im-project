@@ -19,6 +19,86 @@ python scripts/imctl.py <command> [options]
 | `python scripts/imctl.py db reset --yes` | 重置数据库 |
 | `python scripts/imctl.py db check` | 检查数据库状态 |
 | `python scripts/imctl.py clean all` | 清理所有构建产物 |
+| `python scripts/imctl.py console up --build` | 构建并启动本地图形化部署控制台 |
+
+## 图形化部署控制台
+
+部署脚本提供一个运行在 Docker 中的本地 Web 控制平面：
+
+```sh
+python scripts/imctl.py console up --build
+```
+
+启动命令会生成独立的控制台/宿主代理 Token、检查 Python 依赖、隐藏启动 Windows
+宿主白名单代理，再启动非 root 的 Web 容器。浏览器会打开带 URL fragment Token 的
+`http://127.0.0.1:8099`；fragment 不会发送到服务器，页面只将 Token 保存在当前 tab。
+
+页面支持 local/SIT/prod 部署，服务深度健康、CPU/内存/网络/Block I/O、宿主与 Docker
+磁盘占用、重启次数、镜像 digest，任务与服务游标续传实时日志，构建和发布门禁，数据库迁移/重置，备份校验/恢复，Android/Windows
+打包下载，不可变生产发布/回滚以及单台 Linux 目标的白名单远程操作。
+
+首页采样频率可选 `1 / 2 / 5 / 10 / 30` 秒或暂停，默认 2 秒；Docker 存储统计独立缓存
+30 秒，不阻塞任务执行、服务日志或快速资源采样。LOCAL 完整部署默认复用现有镜像，
+需要重新编译全部启用应用服务时使用：
+
+```sh
+python scripts/imctl.py --profile local dev --build
+```
+
+SIT 始终重新构建 release，PROD 禁止现场编译并只允许不可变镜像。远程日志可持续跟踪，
+取消控制台任务会终止对应 SSH 进程树：
+
+```sh
+python scripts/imctl.py remote logs im-api-server --tail 200 --follow
+```
+
+```sh
+python scripts/imctl.py console status
+python scripts/imctl.py console logs -f
+python scripts/imctl.py console down
+```
+
+控制台只绑定 loopback，不挂载源码或 Docker socket，只能读写 `build/` 中明确登记的
+日志、报告、任务和下载目录。容器只负责网页与任务编排；所有 Docker、构建、数据库和
+部署操作都由宿主代理重新校验白名单后直接调用 `scripts/imctl.py`，不接受任意 Shell、
+路径或可执行文件。除 `/healthz` 和静态页面外，API 强制 Bearer Token、Host、Origin
+和同源请求标记；数据库恢复、重置、清理及发布/回滚要求精确二次确认短语。
+
+生产签名、备份加密和 SSH 文件只允许存放在 `build/runtime/secrets/`，不会进入 Git、
+API 响应或任务日志。缺少生产凭据或当前 commit 的正式门禁证据时，诊断和页面必须显示
+“未就绪”，并阻止生产发布。
+
+详细说明见 `deploy/console/README.md`。
+
+## 客户端、备份与发布命令
+
+```sh
+# 正式签名包（需 build/runtime/secrets 中的凭据）
+python scripts/imctl.py package android
+python scripts/imctl.py package desktop
+
+# 测试证书验收；install-test 需要连接的 Android 设备，或在 build/runtime 内安装 Windows 客户端
+python scripts/imctl.py package android --test-signing --install-test
+python scripts/imctl.py package desktop --test-signing --install-test
+
+python scripts/imctl.py --profile prod backup create --reason pre-release
+python scripts/imctl.py --profile prod backup verify <backup-id>
+python scripts/imctl.py --profile prod backup restore <backup-id> --yes
+
+python scripts/imctl.py --profile prod release prepare
+# Production release preparation requires current-commit clean reports from
+# deploy-console, manifest, pr-fast, full, sit, and the final release GO/NO-GO gate.
+python scripts/imctl.py --profile prod release deploy <release-id> --yes
+python scripts/imctl.py --profile prod release rollback <release-id> --yes
+python scripts/imctl.py --profile prod release history
+
+python scripts/imctl.py remote check
+python scripts/imctl.py remote status
+python scripts/imctl.py remote logs im-api-server --tail 200
+python scripts/imctl.py remote deploy <release-id> --yes
+python scripts/imctl.py remote rollback <release-id> --yes
+python scripts/imctl.py diagnose
+```
 
 ## 配置文件系统
 
@@ -83,6 +163,13 @@ python scripts/imctl.py up
 
 ### 本地开发环境
 
+前端默认暴露在主机 `8080` 端口（由 `FRONTEND_PORT` 控制）。启动后访问：
+
+- 前端：`http://localhost:8080`
+- API：`http://localhost:8082`
+
+如果需要本地 HTTPS，可以手动启动 `im-nginx` 服务（远程部署会自动启动）。
+
 首次启动：
 
 ```sh
@@ -106,6 +193,18 @@ python scripts/imctl.py up
 
 ```sh
 python scripts/imctl.py --profile sit up
+```
+
+重新部署中间件和应用服务：
+
+```sh
+python scripts/imctl.py --profile sit up --all
+```
+
+只部署应用服务，不处理中间件和数据库：
+
+```sh
+python scripts/imctl.py --profile sit up --server
 ```
 
 ### 生产环境
@@ -204,9 +303,13 @@ build/
 
 源码目录绝不应该出现 `target/`、`.dart_tool/`、`node_modules/` 等编译产物。
 
+在 Linux 服务器上，MySQL/Redis 数据按上表绑定到 `build/runtime/`。在 Windows Docker Desktop 上，InnoDB 与 Redis AOF 无法可靠地在大小写不敏感的 NTFS bind mount 上初始化，因此 `imctl` 会改用当前 Compose 项目名下的 Docker-managed Linux volumes；`python scripts/imctl.py clean runtime --yes` 仍会随 Compose 生命周期删除这些数据卷。
+
+每个 profile 默认使用独立网络（例如 `sit-im-network`），避免不同环境中同名的 `im-redis`、`im-server` 被 Docker DNS 混合解析。只有确实需要跨项目发现服务时，才应显式设置 `GLOBAL_DOCKER_NETWORK`，并确保共享网络中不存在重复服务别名。
+
 ## Profile 配置文件
 
-配置文件位于 `deploy/profiles/` 目录下，格式为 YAML：
+配置文件位于 `scripts/deploy/profiles/` 目录下，格式为 YAML：
 
 ```yaml
 # 本地开发环境配置

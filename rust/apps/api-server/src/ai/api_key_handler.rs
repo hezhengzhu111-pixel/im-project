@@ -1,5 +1,6 @@
 ﻿use crate::ai::crypto;
 use crate::auth::identity_from_headers;
+use crate::auth_api::internal_signature_headers;
 use crate::error::AppError;
 use crate::web::AppState;
 use axum::extract::{Path, State};
@@ -34,10 +35,7 @@ pub async fn create(
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let master_key = crypto::load_master_key(&state.config.ai_encryption_key_base64)?;
-    let provider = body.provider.trim().to_ascii_lowercase();
-    if provider.is_empty() || provider.len() > 32 {
-        return Err(AppError::BadRequest("invalid provider".into()));
-    }
+    let provider = normalize_provider(&body.provider)?;
     if body.api_key.trim().is_empty() {
         return Err(AppError::BadRequest("api_key is required".into()));
     }
@@ -213,15 +211,26 @@ async fn call_spring_test(
     provider: &str,
     api_key: &str,
 ) -> Result<String, String> {
-    let url = format!("{}/api/ai/internal/test-key", state.config.ai_spring_url);
-    let body = json!({
+    const PATH: &str = "/api/ai/internal/test-key";
+    let url = format!("{}{}", state.config.ai_spring_url, PATH);
+    let master_key = crypto::load_master_key(&state.config.ai_encryption_key_base64)
+        .map_err(|_| "AI encryption key unavailable".to_string())?;
+    let sensitive = json!({
         "provider": provider,
         "apiKey": api_key,
     });
+    let secure_payload = crypto::encrypt(&sensitive.to_string(), &master_key)
+        .map_err(|_| "failed to protect API key validation payload".to_string())?;
+    let body = serde_json::to_vec(&json!({"securePayload": secure_payload}))
+        .map_err(|_| "failed to serialize API key validation payload".to_string())?;
+    let headers = internal_signature_headers("POST", PATH, &body, &state.config)
+        .map_err(|_| "failed to authenticate AI service request".to_string())?;
     let response = state
         .http
         .post(&url)
-        .json(&body)
+        .headers(headers)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
         .send()
         .await
         .map_err(|err| format!("spring AI unreachable: {err}"))?;
@@ -244,6 +253,14 @@ async fn call_spring_test(
             .and_then(|v| v.as_str())
             .unwrap_or("unknown error")
             .to_string())
+    }
+}
+
+fn normalize_provider(raw: &str) -> Result<String, AppError> {
+    let provider = raw.trim().to_ascii_lowercase();
+    match provider.as_str() {
+        "deepseek" | "openai" | "minimax" => Ok(provider),
+        _ => Err(AppError::BadRequest("unsupported AI provider".into())),
     }
 }
 

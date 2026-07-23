@@ -144,8 +144,7 @@ void main() {
         final states = <AuthState>[];
         notifier.addListener(states.add, fireImmediately: true);
 
-        await notifier.register(
-            'newuser', 'newuser@example.com', 'password123');
+        await notifier.register('newuser', 'password123');
 
         // States: initial (from fireImmediately), loading, success
         expect(states.length, greaterThanOrEqualTo(2));
@@ -159,19 +158,20 @@ void main() {
       test('passes correct RegisterRequest to repository', () async {
         mockRepo.registerResponse = const UserAuthResponse(success: true);
 
-        await notifier.register('bob', 'bob@example.com', 'pass123');
+        await notifier.register('bob', 'pass123');
 
         expect(mockRepo.registerCallCount, 1);
         expect(mockRepo.lastRegisterRequest!.username, 'bob');
         expect(mockRepo.lastRegisterRequest!.password, 'pass123');
-        expect(mockRepo.lastRegisterRequest!.email, 'bob@example.com');
+        expect(mockRepo.lastRegisterRequest!.email, isNull);
+        expect(mockRepo.lastRegisterRequest!.phone, isNull);
         expect(mockRepo.lastRegisterRequest!.nickname, 'bob');
       });
 
       test('sets error on failure', () async {
         mockRepo.registerError = Exception('Username taken');
 
-        await notifier.register('user', 'user@example.com', 'pass');
+        await notifier.register('user', 'pass');
 
         expect(notifier.state.isLoading, isFalse);
         expect(notifier.state.error, contains('Username taken'));
@@ -307,7 +307,7 @@ void main() {
     group('register - additional edge cases', () {
       test('register with error does not leave isLoading true', () async {
         mockRepo.registerError = Exception('Username taken');
-        await notifier.register('user', 'user@example.com', 'pass');
+        await notifier.register('user', 'pass');
 
         expect(notifier.state.isLoading, isFalse);
         expect(notifier.state.error, contains('Username taken'));
@@ -316,7 +316,7 @@ void main() {
       test('register success does not change user or isAuthenticated',
           () async {
         mockRepo.registerResponse = const UserAuthResponse(success: true);
-        await notifier.register('newuser', 'newuser@example.com', 'pass');
+        await notifier.register('newuser', 'pass');
 
         expect(notifier.state.user, isNull);
         expect(notifier.state.isAuthenticated, isFalse);
@@ -466,7 +466,7 @@ void main() {
 
       test('register error maps errorCode correctly', () async {
         mockRepo.registerError = Exception('Socket connection refused');
-        await notifier.register('user', 'e@e.com', 'pass');
+        await notifier.register('user', 'pass');
         expect(notifier.state.errorCode, AuthErrorCode.networkError);
       });
 

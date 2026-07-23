@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -41,13 +42,19 @@ def ensure_runtime(env_file: str | Path | None = None) -> Runtime:
     """Create runtime env/compose files and return a loaded deployment config."""
     prepare_runtime_files(env_file=env_file)
     ensure_docker_environment()
-    return Runtime(load_config(env_file=env_file))
+    config = load_config(env_file=env_file)
+    from .profile import load_profile, validate_active_profile_security
+    validate_active_profile_security(load_profile(os.getenv("IM_DEPLOY_PROFILE", "local")))
+    return Runtime(config)
 
 
 def load_runtime(env_file: str | Path | None = None) -> Runtime:
     """Load an existing runtime config without generating files."""
     ensure_docker_environment()
-    return Runtime(load_config(env_file=env_file))
+    config = load_config(env_file=env_file)
+    from .profile import load_profile, validate_active_profile_security
+    validate_active_profile_security(load_profile(os.getenv("IM_DEPLOY_PROFILE", "local")))
+    return Runtime(config)
 
 
 def run_compose(config: DeploymentConfig, args: Sequence[object], *, check: bool = True, capture_output: bool = False):

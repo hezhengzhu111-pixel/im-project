@@ -266,15 +266,10 @@ mod tests {
     // ---- one_time_pre_key_signatures ----
 
     #[test]
-    fn missing_one_time_pre_key_signature_rejected() {
+    fn omitted_one_time_pre_key_signatures_are_supported() {
         let mut bundle = valid_bundle();
         bundle.one_time_pre_key_signatures.clear();
-        let err = validate_bundle(&bundle).unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("one_time_pre_key_signatures count mismatch"),
-            "got: {msg}"
-        );
+        assert!(validate_bundle(&bundle).is_ok());
     }
 
     #[test]

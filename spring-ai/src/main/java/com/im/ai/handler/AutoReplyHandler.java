@@ -3,6 +3,8 @@ package com.im.ai.handler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.im.ai.callback.ReplyCallback;
 import com.im.ai.service.ChatClientService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -10,6 +12,8 @@ import java.util.Map;
 
 @Component
 public class AutoReplyHandler {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AutoReplyHandler.class);
 
     private final ReplyCallback callback;
     private final ChatClientService chatClientService;
@@ -34,19 +38,12 @@ public class AutoReplyHandler {
         long userId = Long.parseLong(userIdStr);
         long taskId = Long.parseLong(taskIdStr);
 
-        System.out.println("[AUTO_REPLY] Starting task=" + taskId + " user=" + userId + " provider=" + provider
-                + " keyLen=" + (apiKey != null ? apiKey.length() : 0)
-                + " keyPrefix=" + (apiKey != null && apiKey.length() > 5 ? apiKey.substring(0, 5) + "..." : "null"));
+        LOG.info("Starting auto-reply task={} user={}", taskId, userId);
 
         try {
             List<Map<String, String>> messages = objectMapper.readValue(messagesJson, List.class);
-            System.out.println("[AUTO_REPLY] msgs count=" + messages.size()
-                    + " first=" + (messages.isEmpty() ? "none" : messages.get(0).getOrDefault("content","?").substring(0, Math.min(20, messages.get(0).getOrDefault("content","").length()))));
-
             String systemPrompt = buildPersonaPrompt(persona);
             String history = buildChatHistory(messages, userIdStr);
-
-            System.out.println("[AUTO_REPLY] history=" + history.substring(0, Math.min(200, history.length())) + "...");
 
             var chatClient = chatClientService.forUser(provider, apiKey);
 
@@ -57,15 +54,16 @@ public class AutoReplyHandler {
                     .content();
 
             if (reply == null || reply.trim().isEmpty()) {
-                System.err.println("[AUTO_REPLY] Empty reply for task=" + taskId);
+                LOG.warn("Auto-reply returned empty content task={}", taskId);
                 return;
             }
 
             callback.sendReply(taskId, conversationId, reply.trim(), userId, provider, "default");
-            System.out.println("[AUTO_REPLY] Done task=" + taskId);
+            LOG.info("Completed auto-reply task={}", taskId);
 
         } catch (Exception e) {
-            System.err.println("[AUTO_REPLY] Failed: " + e.getMessage());
+            LOG.warn("Auto-reply task failed task={} error={}", taskId, e.getClass().getSimpleName());
+            throw new IllegalStateException("auto reply task failed", e);
         }
     }
 
@@ -77,8 +75,6 @@ public class AutoReplyHandler {
                 String senderId = msg.getOrDefault("senderId", "unknown");
                 String senderName = msg.getOrDefault("senderName", "");
                 String content = msg.getOrDefault("content", "");
-                String type = msg.getOrDefault("messageType", "");
-                System.out.println("[AUTO_REPLY] msg type=" + type + " contentLen=" + content.length());
                 if (content.isBlank()) continue;
 
             String name = senderName;

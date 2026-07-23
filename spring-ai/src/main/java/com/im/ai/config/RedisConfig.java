@@ -12,13 +12,27 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.stream.StreamMessageListenerContainer;
 
 import java.time.Duration;
+import java.util.UUID;
 
 @Configuration
 public class RedisConfig {
 
     private static final String TASK_STREAM_KEY = "im:ai:tasks";
     private static final String CONSUMER_GROUP = "im-spring-ai-workers";
-    private static final String CONSUMER_NAME = "worker-1";
+    private static final String CONSUMER_NAME = resolveConsumerName();
+
+    public static String consumerName() {
+        return CONSUMER_NAME;
+    }
+
+    private static String resolveConsumerName() {
+        String configured = System.getenv("IM_AI_CONSUMER_NAME");
+        if (configured != null && !configured.isBlank()) {
+            return configured.trim();
+        }
+        String host = System.getenv().getOrDefault("HOSTNAME", "ai-worker");
+        return host + "-" + UUID.randomUUID();
+    }
 
     @Bean
     public StreamMessageListenerContainer<String, MapRecord<String, String, String>> streamContainer(
@@ -31,7 +45,9 @@ public class RedisConfig {
             template.opsForStream()
                     .createGroup(TASK_STREAM_KEY, ReadOffset.from("0-0"), CONSUMER_GROUP);
         } catch (Exception e) {
-            // Group already exists, ignore silently
+            if (!isExistingGroupError(e)) {
+                throw new IllegalStateException("Unable to initialize AI task consumer group", e);
+            }
         }
 
         var options = StreamMessageListenerContainer
@@ -47,7 +63,7 @@ public class RedisConfig {
         var request = StreamMessageListenerContainer.StreamReadRequest
                 .builder(StreamOffset.create(TASK_STREAM_KEY, ReadOffset.lastConsumed()))
                 .consumer(Consumer.from(CONSUMER_GROUP, CONSUMER_NAME))
-                .autoAcknowledge(true)
+                .autoAcknowledge(false)
                 .cancelOnError(err -> false)
                 .build();
 
@@ -55,5 +71,17 @@ public class RedisConfig {
         container.start();
 
         return container;
+    }
+
+    private static boolean isExistingGroupError(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null && message.contains("BUSYGROUP")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 }

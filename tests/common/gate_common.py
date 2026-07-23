@@ -75,10 +75,15 @@ def safe_print(line: str, *, stream=None) -> None:
     print(safe, file=target)
 
 
-def tail_lines(text: str, limit: int = 40) -> list[str]:
+def tail_lines(text: str, limit: int = 100) -> list[str]:
     if not text:
         return []
     return sanitize(text).splitlines()[-limit:]
+
+
+def _failure_log_path(name: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_\-]+", "_", name).strip("_")[:80]
+    return REPORT_DIR / "failures" / f"{safe}.log"
 
 
 def command_text(cmd: Sequence[str] | str) -> str:
@@ -126,13 +131,23 @@ def run_step(
             errors="replace",
         )
         duration = time.time() - started
+        status = "PASS" if proc.returncode == 0 else "FAIL"
         stdout = tail_lines(proc.stdout)
         stderr = tail_lines(proc.stderr)
         for line in stdout:
             safe_print(line)
         for line in stderr:
             safe_print(line, stream=sys.stderr)
-        status = "PASS" if proc.returncode == 0 else "FAIL"
+        if status == "FAIL":
+            log_path = _failure_log_path(name)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(
+                f"# {name}\n# command: {sanitize(printable)}\n# cwd: {actual_cwd}\n\n"
+                f"--- stdout ---\n{sanitize(proc.stdout)}\n\n"
+                f"--- stderr ---\n{sanitize(proc.stderr)}\n",
+                encoding="utf-8",
+            )
+            safe_print(f"[FAILURE LOG] {log_path}")
         safe_print(f"{status} {name} ({duration:.2f}s)")
         return StepResult(
             name=name,
@@ -188,10 +203,13 @@ def write_gate_reports(
     fail_count = sum(1 for result in result_list if result.status == "FAIL")
     skip_count = sum(1 for result in result_list if result.status == "SKIP")
     pass_count = sum(1 for result in result_list if result.status == "PASS")
+    commit, worktree_dirty = _git_state()
     payload = {
         "name": name,
         "mode": mode,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "commit": commit,
+        "worktree_dirty": worktree_dirty,
         "summary": {"pass": pass_count, "fail": fail_count, "skip": skip_count},
         "steps": [asdict(result) for result in result_list],
     }
@@ -201,6 +219,8 @@ def write_gate_reports(
         f"# {name} ({mode})",
         "",
         f"Generated: {payload['generated_at']}",
+        f"Commit: `{commit}`",
+        f"Worktree dirty: `{str(worktree_dirty).lower()}`",
         "",
         "| status | count |",
         "| --- | ---: |",
@@ -222,6 +242,30 @@ def write_gate_reports(
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\nReports written: {json_path} and {md_path}")
     return 1 if fail_count else 0
+
+
+def _git_state() -> tuple[str, bool]:
+    commit_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=normal"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
+    dirty = status_result.returncode != 0 or bool(status_result.stdout.strip())
+    return commit, dirty
 
 
 def run_all(results: list[StepResult], continue_on_error: bool = False) -> int:

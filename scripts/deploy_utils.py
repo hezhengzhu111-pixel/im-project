@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import base64
+import secrets
 import shutil
 import subprocess
 import sys
@@ -76,6 +78,11 @@ RUNTIME_VOLUME_SOURCES = {
     "sql_init_file": PROJECT_ROOT / "sql" / "mysql8" / "init_all.sql",
     "sql_migration_file": PROJECT_ROOT / "sql" / "mysql8" / "migrations",
 }
+DATABASE_RUNTIME_VOLUMES = frozenset(
+    name
+    for name in RUNTIME_VOLUME_SOURCES
+    if name == "mysql_data" or name.startswith("redis_")
+)
 
 
 @dataclass(frozen=True)
@@ -121,8 +128,29 @@ def ensure_runtime_env_file(*, env_file: str | Path | None = None) -> Path:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     if ENV_TEMPLATE_FILE.is_file():
-        shutil.copy2(ENV_TEMPLATE_FILE, target)
-        print(f"Created runtime env from template: {relative(target)}")
+        template = ENV_TEMPLATE_FILE.read_text(encoding="utf-8")
+        generated = {
+            "MYSQL_ROOT_PASSWORD": secrets.token_urlsafe(32),
+            "REDIS_PASSWORD": secrets.token_urlsafe(32),
+            "APP_DB_PASSWORD": secrets.token_urlsafe(32),
+            "ADMIN_DB_PASSWORD": secrets.token_urlsafe(32),
+            "JWT_SECRET": secrets.token_urlsafe(64),
+            "AUTH_REFRESH_SECRET": secrets.token_urlsafe(64),
+            "IM_INTERNAL_SECRET": secrets.token_urlsafe(64),
+            "IM_GATEWAY_AUTH_SECRET": secrets.token_urlsafe(64),
+            "IM_AI_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+            "IM_VERIFICATION_PROVIDER_TOKEN": secrets.token_urlsafe(48),
+            "ADMIN_JWT_SECRET": secrets.token_urlsafe(48),
+        }
+        rendered_lines = []
+        for line in template.splitlines():
+            key = line.split("=", 1)[0].strip() if "=" in line else ""
+            if key in generated:
+                rendered_lines.append(f"{key}={generated[key]}")
+            else:
+                rendered_lines.append(line)
+        target.write_text("\n".join(rendered_lines) + "\n", encoding="utf-8")
+        print(f"Created runtime env with generated local secrets: {relative(target)}")
     else:
         target.write_text(
             "# Local runtime environment.\n"
@@ -196,9 +224,19 @@ def rewrite_compose_for_runtime(compose: dict, template_dir: Path) -> dict:
     remaining_volumes = generated.get("volumes")
     if isinstance(remaining_volumes, dict):
         for name in RUNTIME_VOLUME_SOURCES:
+            if os.name == "nt" and name in DATABASE_RUNTIME_VOLUMES:
+                continue
             remaining_volumes.pop(name, None)
         if not remaining_volumes:
             generated.pop("volumes", None)
+    if os.name == "nt":
+        # MySQL/InnoDB and Redis AOF cannot initialize reliably on Docker
+        # Desktop's case-insensitive NTFS bind mounts. Keep database state in
+        # Docker-managed Linux volumes on Windows; compose down --volumes still
+        # makes lifecycle cleanup deterministic.
+        managed_volumes = generated.setdefault("volumes", {})
+        for name in DATABASE_RUNTIME_VOLUMES:
+            managed_volumes.setdefault(name, {})
     return generated
 
 
@@ -221,6 +259,8 @@ def rewrite_volume_mount(volume: object, template_dir: Path) -> object:
             return volume
         read_only = "ro" in options
         if source in RUNTIME_VOLUME_SOURCES:
+            if os.name == "nt" and source in DATABASE_RUNTIME_VOLUMES:
+                return volume
             return bind_mount(RUNTIME_VOLUME_SOURCES[source], target, read_only=read_only)
         if source.startswith("."):
             return bind_mount(resolve_template_path(template_dir, source), target, read_only=read_only)
@@ -228,6 +268,8 @@ def rewrite_volume_mount(volume: object, template_dir: Path) -> object:
     if isinstance(volume, dict):
         source = volume.get("source")
         if isinstance(source, str) and source in RUNTIME_VOLUME_SOURCES:
+            if os.name == "nt" and source in DATABASE_RUNTIME_VOLUMES:
+                return volume
             updated = deepcopy(volume)
             updated["type"] = "bind"
             updated["source"] = docker_path(RUNTIME_VOLUME_SOURCES[source])
@@ -323,18 +365,19 @@ def load_config(
     if not redis_password:
         fatal("REDIS_PASSWORD environment variable is not set. Please configure it in your env file.")
 
+    project_name = os.getenv("COMPOSE_PROJECT_NAME", DEFAULT_PROJECT_NAME)
     config = DeploymentConfig(
         project_dir=root,
         env_file=resolved_env_file,
         compose_file=GENERATED_COMPOSE_FILE,
-        project_name=os.getenv("COMPOSE_PROJECT_NAME", DEFAULT_PROJECT_NAME),
+        project_name=project_name,
         backend_root=root,  # spring-ai 已迁移到根目录
         rust_root=root / "rust",
         frontend_root=root / "flutter" / "apps" / "web",
         sql_init_file=INIT_SQL,
         sql_migration_file=MIGRATIONS_DIR,  # Now points to migrations directory
         mysql_root_password=mysql_root_password,
-        network_name=os.getenv("GLOBAL_DOCKER_NETWORK", "im-sit-network"),
+        network_name=os.getenv("GLOBAL_DOCKER_NETWORK", f"{project_name}-im-network"),
     )
     ensure_project_layout(config)
     return config
@@ -583,14 +626,18 @@ def existing_compose_services(config: DeploymentConfig, services: Sequence[str])
     return [service for service in services if service in available]
 
 
-def ensure_docker_network_exists(config: DeploymentConfig) -> None:
+def docker_network_exists(config: DeploymentConfig) -> bool:
     docker_cmd = resolve_executable("Docker", ["docker"])
     result = run_command(
         [docker_cmd, "network", "inspect", config.network_name],
         capture_output=True,
         check=False,
     )
-    if result.returncode != 0:
+    return result.returncode == 0
+
+
+def ensure_docker_network_exists(config: DeploymentConfig) -> None:
+    if not docker_network_exists(config):
         fatal(f"Docker network was not created: {config.network_name}")
 
 

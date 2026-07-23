@@ -16,9 +16,9 @@ on:
         type: string
         default: 'http://localhost:8082'
       db_url:
-        description: 'MySQL URL for DB plaintext scan'
+        description: 'MySQL URL for DB plaintext scan (auto-derived from runtime if not set)'
         type: string
-        default: 'mysql://root:root123@127.0.0.1:3306/service_message_service_db'
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -43,6 +43,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          cache-directories: |
+            build/cache/cargo-target
 
       - name: Setup Flutter ${{ env.FLUTTER_VERSION }}
         uses: subosito/flutter-action@v2
@@ -54,6 +56,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Clean accidental source pollution from cache
+        run: python scripts/imctl.py clean source-pollution
 
       - name: Check lifecycle prerequisites
         run: python scripts/imctl.py doctor
@@ -83,7 +91,7 @@ jobs:
       mysql:
         image: mysql:8.0
         env:
-          MYSQL_ROOT_PASSWORD: root123
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD || 'sit_mysql_root' }}
           MYSQL_DATABASE: service_message_service_db
         ports:
           - 3306:3306
@@ -116,9 +124,7 @@ jobs:
       - name: Run P1 SIT gate
         run: |
           python tests/sit/p1_sit_gate.py \
-            --base-url ${{ inputs.base_url }} \
-            --db-url ${{ inputs.db_url }} \
-            --skip-p0-gate
+            --base-url "${{ inputs.base_url || 'http://localhost:8082' }}"
 
       - name: Upload SIT artifacts
         if: always()

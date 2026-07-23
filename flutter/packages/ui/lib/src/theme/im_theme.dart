@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'glass_theme.dart';
 import 'im_tokens.dart';
 
 /// Builds Material 3 [ThemeData] from [ImTokens].
@@ -34,6 +35,8 @@ class ImTheme {
     final textTheme = baseTextTheme.apply(
       bodyColor: colors.textPrimary,
       displayColor: colors.textPrimary,
+    ).apply(
+      fontFamily: ImTokens.fontFamilyCN,
     );
 
     return ThemeData(
@@ -53,7 +56,9 @@ class ImTheme {
         surfaceTintColor: Colors.transparent,
         titleTextStyle: textTheme.titleMedium?.copyWith(
           color: colors.textPrimary,
-          fontWeight: FontWeight.w600,
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          fontFamily: ImTokens.fontFamilyCN,
         ),
       ),
       cardTheme: CardThemeData(
@@ -265,6 +270,7 @@ class ImTheme {
           color: colors.textSecondary,
         ),
       ),
+      extensions: [isLight ? GlassTheme.light : GlassTheme.dark],
     );
   }
 }

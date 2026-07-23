@@ -5,7 +5,7 @@ Full backend API simulation for the Rust-only SIT stack.
 Defaults:
   IM_API_BASE=http://localhost:8082
   IM_MYSQL_CONTAINER=sit-im-mysql-1
-  MYSQL_ROOT_PASSWORD=root123
+  MYSQL_ROOT_PASSWORD=(from runtime env)
 """
 
 from __future__ import annotations
@@ -29,7 +29,11 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 from deploy_utils import DEFAULT_RUNTIME_ENV_FILE, load_env_file
 
@@ -41,6 +45,10 @@ MYSQL_CONTAINER = os.environ.get("IM_MYSQL_CONTAINER", "sit-im-mysql-1")
 MYSQL_ROOT_PASSWORD = os.environ.get("MYSQL_ROOT_PASSWORD")
 if not MYSQL_ROOT_PASSWORD:
     raise SystemExit("MYSQL_ROOT_PASSWORD environment variable is not set")
+REDIS_CONTAINER = os.environ.get("IM_REDIS_CONTAINER", "sit-im-redis-1")
+REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD")
+if not REDIS_PASSWORD:
+    raise SystemExit("REDIS_PASSWORD environment variable is not set")
 ACCESS_COOKIE_NAME = os.environ.get("IM_AUTH_COOKIE_ACCESS_TOKEN_NAME", "IM_ACCESS_TOKEN")
 INTERNAL_SECRET = os.environ.get(
     "IM_INTERNAL_SECRET",
@@ -73,6 +81,16 @@ def parse_args() -> argparse.Namespace:
         help="MySQL root password.",
     )
     parser.add_argument(
+        "--redis-container",
+        default=os.environ.get("IM_REDIS_CONTAINER", REDIS_CONTAINER),
+        help="Redis container name for controlled SIT verification-code seeding.",
+    )
+    parser.add_argument(
+        "--redis-password",
+        default=os.environ.get("REDIS_PASSWORD", REDIS_PASSWORD),
+        help="Redis password.",
+    )
+    parser.add_argument(
         "--internal-secret",
         default=os.environ.get("IM_INTERNAL_SECRET", INTERNAL_SECRET),
         help="Internal HMAC secret.",
@@ -95,6 +113,7 @@ class HttpResult:
 class ApiClient:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
+        self.default_headers: dict[str, str] = {}
         self.cookies = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self.cookies)
@@ -112,7 +131,7 @@ class ApiClient:
         content_type: str | None = None,
     ) -> HttpResult:
         url = path if path.startswith("http") else f"{self.base_url}{path}"
-        request_headers = dict(headers or {})
+        request_headers = {**self.default_headers, **(headers or {})}
         data = body
         if json_body is not None:
             data = json.dumps(json_body).encode("utf-8")
@@ -175,6 +194,12 @@ class ApiClient:
 
     def auth_headers(self, token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
+
+    def set_access_token(self, token: str) -> None:
+        self.default_headers = self.auth_headers(token)
+
+    def clear_access_token(self) -> None:
+        self.default_headers.clear()
 
     def cookie_header(self) -> str:
         return "; ".join(f"{cookie.name}={cookie.value}" for cookie in self.cookies)
@@ -275,6 +300,36 @@ def mysql_exec(sql: str) -> None:
         raise TestFailure(
             f"mysql exec failed: {result.stderr.strip() or result.stdout.strip()}"
         )
+
+
+def redis_exec(*args: str) -> None:
+    cmd = [
+        "docker",
+        "exec",
+        "-i",
+        REDIS_CONTAINER,
+        "redis-cli",
+        "--no-auth-warning",
+        "-a",
+        REDIS_PASSWORD,
+        *args,
+    ]
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+    if result.returncode != 0:
+        raise TestFailure(
+            f"redis exec failed: {result.stderr.strip() or result.stdout.strip()}"
+        )
+
+
+def seed_verification_code(user_id: int, kind: str, target: str, code: str) -> None:
+    normalized_target = target.strip()
+    target_hash = hashlib.sha256(normalized_target.encode("utf-8")).hexdigest()
+    value_hash = hashlib.sha256(
+        f"{user_id}:{kind}:{normalized_target}:{code}".encode("utf-8")
+    ).hexdigest()
+    key = f"im:code:{user_id}:{kind}:{target_hash}"
+    redis_exec("SET", key, value_hash, "EX", "300")
+    redis_exec("DEL", f"{key}:attempts")
 
 
 def seed_relationships(alice_id: int, bob_id: int, group_id: int) -> None:
@@ -462,12 +517,15 @@ def query(params: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    global API_BASE, IM_WS_BASE, MYSQL_CONTAINER, MYSQL_ROOT_PASSWORD, INTERNAL_SECRET
+    global API_BASE, IM_WS_BASE, MYSQL_CONTAINER, MYSQL_ROOT_PASSWORD
+    global REDIS_CONTAINER, REDIS_PASSWORD, INTERNAL_SECRET
     args = parse_args()
     API_BASE = str(args.api_base).rstrip("/")
     IM_WS_BASE = args.ws_base.rstrip("/") if args.ws_base else None
     MYSQL_CONTAINER = args.mysql_container
     MYSQL_ROOT_PASSWORD = args.mysql_root_password
+    REDIS_CONTAINER = args.redis_container
+    REDIS_PASSWORD = args.redis_password
     INTERNAL_SECRET = args.internal_secret
 
     random.seed()
@@ -548,19 +606,42 @@ def main() -> int:
     alice_headers = alice.auth_headers(alice_token)
     bob_headers = bob.auth_headers(bob_token)
     carol_headers = carol.auth_headers(carol_token)
+    bob.set_access_token(bob_token)
+    carol.set_access_token(carol_token)
     carol_password = password
 
-    parsed_cookie = check("auth parse cookie", lambda: alice.api("POST", "/api/auth/parse"))
+    # The SIT endpoint is intentionally plain HTTP while non-local profiles
+    # issue Secure cookies. Send the cookie explicitly to exercise the server
+    # contract without weakening the runtime cookie policy for the test.
+    parsed_cookie = check(
+        "auth parse cookie",
+        lambda: alice.api(
+            "POST",
+            "/api/auth/parse",
+            headers={"Cookie": f"{ACCESS_COOKIE_NAME}={alice_token}"},
+        ),
+    )
     if parsed_cookie.get("userId") != str(alice_id):
         raise TestFailure(f"auth parse userId must be exact string: {parsed_cookie}")
-    refreshed = check("auth refresh", lambda: alice.api("POST", "/api/auth/refresh"))
-    refreshed_token = alice.cookie_value(ACCESS_COOKIE_NAME)
-    if refreshed_token is None:
-        refreshed_token = refreshed.get("accessToken")
+    alice_refresh_token = alice_login.get("refreshToken")
+    if not alice_refresh_token:
+        raise TestFailure("login did not return a native refresh token")
+    refreshed = check(
+        "auth refresh",
+        lambda: alice.api(
+            "POST",
+            "/api/auth/refresh",
+            json_body={"refreshToken": alice_refresh_token},
+        ),
+    )
+    refreshed_token = refreshed.get("accessToken") or alice.cookie_value(
+        ACCESS_COOKIE_NAME
+    )
     if not refreshed_token:
-        raise TestFailure("auth refresh did not return an access token cookie")
+        raise TestFailure("auth refresh did not return an access token")
     alice_token = refreshed_token
     alice_headers = alice.auth_headers(alice_token)
+    alice.set_access_token(alice_token)
 
     body_token = alice_token.encode("utf-8")
     check(
@@ -640,7 +721,7 @@ def main() -> int:
             "PUT",
             "/api/user/profile",
             headers=alice_headers,
-            json_body={"nickname": "Alice API", "email": f"{alice_name}@example.test"},
+            json_body={"nickname": "Alice API"},
         ),
     )
     search_result = check(
@@ -661,15 +742,18 @@ def main() -> int:
         ),
     )
     phone_target = f"138{random.randint(0, 99_999_999):08d}"
-    phone_code = check(
-        "send phone code",
-        lambda: carol.api(
+    check(
+        "phone delivery fails closed without provider",
+        lambda: carol.request(
             "POST",
             "/api/user/phone/code",
             headers=carol_headers,
             json_body={"target": phone_target},
+            expected=(502,),
         ),
     )
+    phone_code = "123456"
+    seed_verification_code(carol_id, "phone", phone_target, phone_code)
     check(
         "bind phone",
         lambda: carol.api(
@@ -680,15 +764,18 @@ def main() -> int:
         ),
     )
     email_target = f"{carol_name}@example.test"
-    email_code = check(
-        "send email code",
-        lambda: carol.api(
+    check(
+        "email delivery fails closed without provider",
+        lambda: carol.request(
             "POST",
             "/api/user/email/code",
             headers=carol_headers,
             json_body={"target": email_target},
+            expected=(502,),
         ),
     )
+    email_code = "654321"
+    seed_verification_code(carol_id, "email", email_target, email_code)
     check(
         "bind email",
         lambda: carol.api(
@@ -708,6 +795,27 @@ def main() -> int:
             json_body={"currentPassword": password, "newPassword": carol_password},
         ),
     )
+    check(
+        "password change revokes old token",
+        lambda: carol.request(
+            "GET",
+            "/api/user/profile",
+            headers=carol_headers,
+            expected=(401,),
+        ),
+    )
+    carol.clear_access_token()
+    carol_login = check(
+        "login carol with changed password",
+        lambda: carol.api(
+            "POST",
+            "/api/user/login",
+            json_body={"username": carol_name, "password": carol_password},
+        ),
+    )
+    carol_token = carol_login["token"]
+    carol_headers = carol.auth_headers(carol_token)
+    carol.set_access_token(carol_token)
     check(
         "heartbeat",
         lambda: alice.api(

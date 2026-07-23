@@ -149,7 +149,7 @@ class _FakeAuthNotifier extends StateNotifier<AuthState>
       {bool rememberMe = false}) async {}
 
   @override
-  Future<void> register(String username, String email, String password) async {}
+  Future<void> register(String username, String password) async {}
 
   @override
   Future<void> logout() async {}
@@ -159,6 +159,9 @@ class _FakeAuthNotifier extends StateNotifier<AuthState>
 
   @override
   Future<void> checkAuth() async {}
+
+  @override
+  void invalidateSession() {}
 
   @override
   Future<bool> ensureFreshSession() async => true;

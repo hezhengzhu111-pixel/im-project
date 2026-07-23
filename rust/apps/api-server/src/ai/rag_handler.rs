@@ -25,6 +25,7 @@ const ALLOWED_RAG_TYPES: &[&str] = &[
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "text/plain",
 ];
+const MAX_RAG_FILE_BYTES: usize = 20 * 1024 * 1024;
 
 pub async fn upload(
     headers: HeaderMap,
@@ -33,15 +34,24 @@ pub async fn upload(
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let mut group_id: Option<i64> = None;
+    let mut upload: Option<(String, String, Vec<u8>)> = None;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| AppError::BadRequest(format!("invalid multipart request: {error}")))?
+    {
         let name = field.name().map(|s| s.to_string()).unwrap_or_default();
         if name == "groupId" {
-            if let Ok(text) = field.text().await {
-                if let Ok(id) = text.trim().parse::<i64>() {
-                    group_id = Some(id);
-                }
-            }
+            let text = field
+                .text()
+                .await
+                .map_err(|_| AppError::BadRequest("invalid groupId".to_string()))?;
+            group_id = Some(
+                text.trim()
+                    .parse::<i64>()
+                    .map_err(|_| AppError::BadRequest("invalid groupId".to_string()))?,
+            );
         } else if name == "file" {
             let file_name = field
                 .file_name()
@@ -57,69 +67,77 @@ pub async fn upload(
                     "unsupported file type: {content_type}"
                 )));
             }
-
             let data = field
                 .bytes()
                 .await
                 .map_err(|_| AppError::BadRequest("read upload failed".into()))?;
-            let file_size = i64::try_from(data.len())
-                .map_err(|_| AppError::BadRequest("file too large".to_string()))?;
-            let file_type = match content_type.as_str() {
-                "application/pdf" => "pdf",
-                "application/msword" => "doc",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
-                "text/plain" => "txt",
-                _ => "unknown",
-            };
-
-            let saved = file_api::store_knowledge_file(
-                &state.config.storage_base_dir,
-                &file_name,
-                file_type,
-                &data,
-            )?;
-
-            let doc_id = ids::next_id(state.config.ai_snowflake_node_id);
-            sqlx::query(
-                "INSERT INTO service_user_service_db.user_knowledge_docs \
-                 (id, user_id, group_id, file_name, file_type, file_size, oss_url, chunk_count, parse_status, created_time, updated_time) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', NOW(), NOW())",
-            )
-            .bind(doc_id)
-            .bind(identity.user_id)
-            .bind(group_id)
-            .bind(&file_name)
-            .bind(file_type)
-            .bind(file_size)
-            .bind(&saved.url)
-            .execute(&state.db)
-            .await?;
-
-            let mut hot_redis = state.redis_manager.clone();
-            task_bridge::enqueue_task(
-                &mut hot_redis,
-                &state.config,
-                TaskPayload {
-                    task_type: TaskType::RagParse,
-                    user_id: identity.user_id,
-                    doc_id: Some(doc_id),
-                    oss_url: Some(saved.url),
-                    ..Default::default()
-                },
-            )
-            .await?;
-
-            return Ok(Json(ApiResponse::success(json!({
-                "id": doc_id,
-                "fileName": file_name,
-                "fileType": file_type,
-                "fileSize": file_size,
-                "parseStatus": "pending",
-            }))));
+            if data.is_empty() || data.len() > MAX_RAG_FILE_BYTES {
+                return Err(AppError::BadRequest(
+                    "knowledge document must be 1 byte to 20 MB".to_string(),
+                ));
+            }
+            upload = Some((file_name, content_type, data.to_vec()));
         }
     }
 
-    Err(AppError::BadRequest("no file found in upload".into()))
+    if let Some(group_id) = group_id {
+        crate::access_control::ensure_group_member(&state.db, group_id, identity.user_id).await?;
+    }
+    let (file_name, content_type, data) =
+        upload.ok_or_else(|| AppError::BadRequest("no file found in upload".into()))?;
+    let file_size = i64::try_from(data.len())
+        .map_err(|_| AppError::BadRequest("file too large".to_string()))?;
+    let file_type = match content_type.as_str() {
+        "application/pdf" => "pdf",
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "text/plain" => "txt",
+        _ => "unknown",
+    };
+    let saved = file_api::store_knowledge_file(
+        &state.config.storage_base_dir,
+        &file_name,
+        file_type,
+        &data,
+    )?;
+    let doc_id = ids::next_id(state.config.ai_snowflake_node_id);
+    sqlx::query(
+        "INSERT INTO service_user_service_db.user_knowledge_docs \
+         (id, user_id, group_id, file_name, file_type, file_size, oss_url, chunk_count, parse_status, created_time, updated_time) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', NOW(), NOW())",
+    )
+    .bind(doc_id)
+    .bind(identity.user_id)
+    .bind(group_id)
+    .bind(&file_name)
+    .bind(file_type)
+    .bind(file_size)
+    .bind(&saved.url)
+    .execute(&state.db)
+    .await?;
+
+    let mut hot_redis = state.redis_manager.clone();
+    task_bridge::enqueue_task(
+        &mut hot_redis,
+        &state.config,
+        TaskPayload {
+            task_type: TaskType::RagParse,
+            user_id: identity.user_id,
+            doc_id: Some(doc_id),
+            oss_url: Some(saved.url),
+            group_id,
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    Ok(Json(ApiResponse::success(json!({
+        "id": doc_id,
+        "fileName": file_name,
+        "fileType": file_type,
+        "fileSize": file_size,
+        "parseStatus": "pending",
+    }))))
 }
 
 pub async fn list(
@@ -192,6 +210,12 @@ pub async fn query(
     let query = body.query.trim().to_string();
     if query.is_empty() {
         return Err(AppError::BadRequest("query is required".into()));
+    }
+    if query.chars().count() > 2000 {
+        return Err(AppError::BadRequest("query is too long".into()));
+    }
+    if let Some(group_id) = body.group_id {
+        crate::access_control::ensure_group_member(&state.db, group_id, identity.user_id).await?;
     }
 
     let task_id = ids::next_id(state.config.ai_snowflake_node_id);

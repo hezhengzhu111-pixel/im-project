@@ -1,11 +1,15 @@
+use axum::http::HeaderValue;
 use axum::{routing::get, Router};
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+mod auth;
 mod config;
 mod error;
 mod handlers;
+mod internal_client;
 mod routes;
 
 use config::AppConfig;
@@ -31,6 +35,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = AppConfig::from_env();
+    let warnings = config.validate()?;
+    for warning in warnings {
+        tracing::warn!("{}", warning);
+    }
     tracing::info!("Admin server starting on port {}", config.port);
 
     let user_db = sqlx::mysql::MySqlPoolOptions::new()
@@ -68,24 +76,57 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let port = state.config.port;
+    let bind_addr = state.config.bind_addr.clone();
+    let cors = build_cors_layer(&state.config.allowed_origins);
+
+    let admin_routes = routes::admin::admin_routes().layer(axum::middleware::from_fn_with_state(
+        auth::AdminAuthState::from_app(&state),
+        auth::require_admin_auth,
+    ));
+
     let app = Router::new()
         .route("/health", get(handlers::health::health_check))
         .route("/ready", get(handlers::health::ready_check))
-        .merge(routes::admin::admin_routes())
+        .merge(admin_routes)
         .with_state(state)
         .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
-                .allow_methods(tower_http::cors::Any)
-                .allow_headers(tower_http::cors::Any),
-        );
+        .layer(cors);
 
-    let addr = format!("0.0.0.0:{}", port);
+    let addr = format!("{}:{}", bind_addr, port);
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("Admin server listening on {}", addr);
 
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
+    let origins: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|origin| match HeaderValue::from_str(origin) {
+            Ok(header_value) => Some(header_value),
+            Err(error) => {
+                tracing::warn!(origin = %origin, error = %error, "skipping invalid CORS origin");
+                None
+            }
+        })
+        .collect();
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::PATCH,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::ACCEPT,
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderName::from_static("x-requested-with"),
+        ])
 }

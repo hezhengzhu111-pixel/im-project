@@ -103,15 +103,51 @@ fn connect_and_consume(
         for event_message in events {
             match serde_json::from_str::<ImEvent>(&event_message.payload) {
                 Ok(event) => {
-                    let batched = handle
-                        .block_on(processor.process(event, event_message.stream_id.clone()))?;
+                    let batched = match handle
+                        .block_on(processor.process(event, event_message.stream_id.clone()))
+                    {
+                        Ok(batched) => batched,
+                        Err(error) => {
+                            let dead_lettered = redis_streams::record_failure(
+                                &mut processor.event_redis,
+                                &stream_key,
+                                &group_id,
+                                &event_message,
+                                &error.to_string(),
+                            )?;
+                            if dead_lettered {
+                                redis_streams::ack(
+                                    &mut processor.event_redis,
+                                    &stream_key,
+                                    &group_id,
+                                    &[event_message.stream_id],
+                                )?;
+                            }
+                            return Err(error);
+                        }
+                    };
                     if batched {
                         // ACK deferred until successful flush to DB
                     } else {
+                        redis_streams::clear_failure(
+                            &mut processor.event_redis,
+                            &stream_key,
+                            &event_message.stream_id,
+                        )?;
                         immediate_ack_ids.push(event_message.stream_id);
                     }
                 }
-                Err(error) => tracing::warn!(error = %error, "skip invalid event json"),
+                Err(error) => {
+                    redis_streams::dead_letter(
+                        &mut processor.event_redis,
+                        &stream_key,
+                        &group_id,
+                        &event_message,
+                        &format!("invalid event json: {error}"),
+                        1,
+                    )?;
+                    immediate_ack_ids.push(event_message.stream_id);
+                }
             }
         }
         handle.block_on(processor.flush_if_due())?;

@@ -88,6 +88,7 @@ pub async fn like_post(
 ) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
+    super::post_handler::ensure_post_visible(&state, post_id, user_id).await?;
     let like_id = ids::next_id(state.config.snowflake_node_id);
 
     // Use INSERT IGNORE to handle duplicate likes gracefully (UNIQUE constraint on post_id, user_id)
@@ -115,6 +116,7 @@ pub async fn unlike_post(
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
+    super::post_handler::ensure_post_visible(&state, post_id, user_id).await?;
 
     sqlx::query(
         r#"DELETE FROM service_message_service_db.moments_like
@@ -133,7 +135,8 @@ pub async fn get_likes(
     headers: HeaderMap,
     Path(post_id): Path<i64>,
 ) -> Result<Json<ApiResponse<Vec<LikeDto>>>, AppError> {
-    let _identity = identity_from_headers(&headers, &state.config)?;
+    let identity = identity_from_headers(&headers, &state.config)?;
+    super::post_handler::ensure_post_visible(&state, post_id, identity.user_id).await?;
 
     let rows = sqlx::query(
         r#"SELECT l.id, l.user_id, l.created_at,
@@ -159,6 +162,7 @@ pub async fn create_comment(
 ) -> Result<Json<ApiResponse<CommentDto>>, AppError> {
     let identity = identity_from_headers(&headers, &state.config)?;
     let user_id = identity.user_id;
+    super::post_handler::ensure_post_visible(&state, post_id, user_id).await?;
     let comment_id = ids::next_id(state.config.snowflake_node_id);
     let parent_id: Option<i64> = form.parent_id.as_ref().and_then(|s| s.parse::<i64>().ok());
 
@@ -221,9 +225,10 @@ pub async fn get_comments(
     Path(post_id): Path<i64>,
     Query(query): Query<CommentsQuery>,
 ) -> Result<Json<ApiResponse<Vec<CommentDto>>>, AppError> {
-    let _identity = identity_from_headers(&headers, &state.config)?;
+    let identity = identity_from_headers(&headers, &state.config)?;
+    super::post_handler::ensure_post_visible(&state, post_id, identity.user_id).await?;
     let cursor = query.cursor.unwrap_or(0);
-    let limit = query.limit.unwrap_or(50).min(100);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
 
     let rows = if cursor > 0 {
         sqlx::query(

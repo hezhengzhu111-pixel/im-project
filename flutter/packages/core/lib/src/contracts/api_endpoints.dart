@@ -1,6 +1,7 @@
 class AuthEndpoints {
   static const parse = '/api/auth/parse';
   static const refresh = '/api/auth/refresh';
+  static const logout = '/api/auth/logout';
   static const wsTicket = '/api/auth/ws-ticket';
 }
 
@@ -9,7 +10,7 @@ class UserEndpoints {
   static const register = '/api/user/register';
   static const profile = '/api/user/profile';
   static const search = '/api/user/search';
-  static const logout = '/api/user/logout';
+  static const logout = AuthEndpoints.logout;
   static const heartbeat = '/api/user/heartbeat';
   static const onlineStatus = '/api/user/online-status';
   static const password = '/api/user/password';
@@ -65,6 +66,8 @@ class GroupEndpoints {
       '/api/group/${Uri.encodeComponent(groupId)}/join';
   static String addMembers(String groupId) =>
       '/api/group/${Uri.encodeComponent(groupId)}/add-members';
+  static String removeMembers(String groupId) =>
+      '/api/group/${Uri.encodeComponent(groupId)}/remove-members';
   static const search = '/api/group/search';
   static String leave(String groupId) =>
       '/api/group/${Uri.encodeComponent(groupId)}/leave';
@@ -114,8 +117,7 @@ class FileEndpoints {
 
 class AiEndpoints {
   static const keys = '/api/ai/keys';
-  static String keyById(String id) =>
-      '/api/ai/keys/${Uri.encodeComponent(id)}';
+  static String keyById(String id) => '/api/ai/keys/${Uri.encodeComponent(id)}';
   static String keyTest(String id) =>
       '/api/ai/keys/${Uri.encodeComponent(id)}/test';
   static const settings = '/api/ai/settings';

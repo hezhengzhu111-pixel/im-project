@@ -2,6 +2,8 @@ package com.im.ai.handler;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.im.ai.service.ChatClientService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -13,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class SummaryHandler {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SummaryHandler.class);
 
     private final StringRedisTemplate redis;
     private final ChatClientService chatClientService;
@@ -32,7 +36,7 @@ public class SummaryHandler {
         String apiKey = fields.getOrDefault("key", "");
         String messagesJson = fields.getOrDefault("messages", "[]");
 
-        System.out.println("[SUMMARY] Starting task=" + taskId + " conv=" + conversationId + " provider=" + provider);
+        LOG.info("Starting summary task={} conversation={}", taskId, conversationId);
 
         try {
             List<Map<String, String>> messages = objectMapper.readValue(messagesJson, List.class);
@@ -48,32 +52,25 @@ public class SummaryHandler {
                     .stream()
                     .content();
 
-            stream.subscribe(
-                    chunk -> {
-                        String json = "{\"type\":\"chunk\",\"content\":" +
-                                escapeJsonValue(chunk) + "}";
-                        redis.convertAndSend(channel, json);
-                        fullText.updateAndGet(s -> s + chunk);
-                    },
-                    error -> {
-                        String errMsg = "{\"type\":\"error\",\"content\":\"" +
-                                escapeJson(error.getMessage()) + "\"}";
-                        redis.convertAndSend(channel, errMsg);
-                    },
-                    () -> {
-                        String content = fullText.get();
-                        String doneMsg = "{\"type\":\"done\",\"content\":" +
-                                escapeJsonValue(content) + "}";
-                        redis.convertAndSend(channel, doneMsg);
-                        cacheSummary(conversationId, content);
-                        System.out.println("[SUMMARY] Done task=" + taskId);
-                    }
-            );
+            stream.doOnNext(chunk -> {
+                String json = "{\"type\":\"chunk\",\"content\":" +
+                        escapeJsonValue(chunk) + "}";
+                redis.convertAndSend(channel, json);
+                fullText.updateAndGet(s -> s + chunk);
+            }).blockLast(Duration.ofMinutes(3));
+
+            String content = fullText.get();
+            String doneMsg = "{\"type\":\"done\",\"content\":" +
+                    escapeJsonValue(content) + "}";
+            redis.convertAndSend(channel, doneMsg);
+            cacheSummary(conversationId, content);
+            LOG.info("Completed summary task={}", taskId);
 
         } catch (Exception e) {
-            String errMsg = "{\"type\":\"error\",\"content\":\"" + escapeJson(e.getMessage()) + "\"}";
+            String errMsg = "{\"type\":\"error\",\"content\":\"AI summary failed\"}";
             redis.convertAndSend("im:ai:stream:sub:" + taskId, errMsg);
-            System.err.println("[SUMMARY] Failed: " + e.getMessage());
+            LOG.warn("Summary task failed task={} error={}", taskId, e.getClass().getSimpleName());
+            throw new IllegalStateException("summary task failed", e);
         }
     }
 

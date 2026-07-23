@@ -1,4 +1,4 @@
-﻿use crate::auth_api::validate_internal_signature;
+﻿use crate::auth_api::validate_internal_request;
 use crate::error::AppError;
 use crate::message;
 use crate::web::AppState;
@@ -29,8 +29,11 @@ pub async fn handle(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<Json<ApiResponse<Value>>, AppError> {
-    validate_internal_signature(&headers, "POST", uri.path(), &body, &state.config)?;
+    validate_internal_request(&state, &headers, "POST", uri.path(), &body).await?;
     let request: InternalReplyRequest = serde_json::from_slice(&body)?;
+    if request.task_id <= 0 {
+        return Err(AppError::BadRequest("taskId must be positive".to_string()));
+    }
 
     let conv_id = request.conversation_id.trim().to_string();
     if conv_id.is_empty() || request.content.trim().is_empty() {
@@ -54,7 +57,7 @@ pub async fn handle(
     let ai_message = MessageDto {
         id: msg_id.to_string(),
         message_id: msg_id.to_string(),
-        client_message_id: None,
+        client_message_id: Some(format!("ai-task-{}", request.task_id)),
         sender_id: request.persona_user_id.to_string(),
         sender_name: sender_name.clone(),
         sender_avatar: None,
@@ -112,9 +115,11 @@ pub async fn handle(
             .clone()
     };
     let msg_redis = hot_redis.clone();
-    message::write_private_message_hot(&mut hot_redis, &conv_id, &ai_message, &event).await?;
+    let delivered_message =
+        message::write_private_message_hot(&mut hot_redis, &conv_id, &ai_message, &event).await?;
+    let inserted_new = delivered_message.id == ai_message.id;
 
-    if state.config.ai_enabled {
+    if state.config.ai_enabled && inserted_new {
         let auto_redis = state.redis_manager.clone();
         let auto_config = state.config.clone();
         let auto_db = state.db.clone();
@@ -138,8 +143,8 @@ pub async fn handle(
     }
 
     Ok(Json(ApiResponse::success(json!({
-        "messageId": msg_id,
-        "status": "delivered",
+        "messageId": delivered_message.id,
+        "status": if inserted_new { "delivered" } else { "duplicate" },
     }))))
 }
 

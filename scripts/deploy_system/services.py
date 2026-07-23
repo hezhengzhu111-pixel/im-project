@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from deploy_utils import (
     DEFAULT_APP_SERVICES,
@@ -72,11 +72,11 @@ def normalize_services(raw_services: list[str] | tuple[str, ...], *, include_ai:
 
 def _hot_urls(host_prefix: str, env_key: str, password: str) -> str:
     count = read_int_env(env_key, 1)
-    encoded_pw = quote_plus(password)
+    encoded_pw = quote(password, safe="")
     urls = []
     for index in range(1, count + 1):
         suffix = f"-{index}" if index > 1 else ""
-        urls.append(f"redis://:{encoded_pw}@{host_prefix}{suffix}:6379/0")
+        urls.append(f"redis://default:{encoded_pw}@{host_prefix}{suffix}:6379/0")
     return ",".join(urls)
 
 
@@ -109,11 +109,12 @@ def up_services(
     skip_migrations: bool = False,
     no_wait: bool = False,
     timeout_seconds: int = 240,
+    load_manifest_images: bool = True,
 ) -> None:
     validate_compose_services(config, services)
     configure_dynamic_redis_urls()
 
-    if not build:
+    if not build and load_manifest_images:
         load_images_from_manifest(parallel=True)
 
     if not skip_middleware:

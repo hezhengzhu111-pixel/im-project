@@ -1,6 +1,7 @@
 use crate::config::AppConfig;
 use crate::dto::now_ms;
 use crate::error::AppError;
+use crate::service::ImService;
 use axum::http::HeaderMap;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -30,6 +31,9 @@ pub fn validate_internal_signature(
     let ts = header(headers, INTERNAL_TS_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
     let nonce =
         header(headers, INTERNAL_NONCE_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
+    if nonce.is_empty() || nonce.len() > 128 {
+        return Err(AppError::internal_auth_rejected());
+    }
     let sign =
         header(headers, INTERNAL_SIGN_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
     let timestamp = ts
@@ -46,6 +50,24 @@ pub fn validate_internal_signature(
     } else {
         Err(AppError::internal_auth_rejected())
     }
+}
+
+pub async fn validate_internal_request(
+    service: &ImService,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(), AppError> {
+    validate_internal_signature(headers, method, path, body, service.config())?;
+    claim_nonce(
+        service,
+        headers,
+        INTERNAL_NONCE_HEADER,
+        "internal",
+        service.config().internal_max_skew_ms,
+    )
+    .await
 }
 
 pub fn validate_gateway_ws_identity(
@@ -75,6 +97,9 @@ pub fn validate_gateway_ws_identity(
         header(headers, AUTH_DATA_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
     let ts = header(headers, AUTH_TS_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
     let nonce = header(headers, AUTH_NONCE_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
+    if nonce.is_empty() || nonce.len() > 128 {
+        return Err(AppError::internal_auth_rejected());
+    }
     let sign = header(headers, AUTH_SIGN_HEADER).ok_or_else(AppError::internal_auth_rejected)?;
     let timestamp = ts
         .parse::<i64>()
@@ -97,6 +122,41 @@ pub fn validate_gateway_ws_identity(
     } else {
         Err(AppError::internal_auth_rejected())
     }
+}
+
+pub async fn validate_gateway_ws_request(
+    service: &ImService,
+    headers: &HeaderMap,
+) -> Result<(i64, String), AppError> {
+    let identity = validate_gateway_ws_identity(headers, service.config())?;
+    claim_nonce(
+        service,
+        headers,
+        AUTH_NONCE_HEADER,
+        "gateway",
+        service.config().gateway_auth_max_skew_ms,
+    )
+    .await?;
+    Ok(identity)
+}
+
+async fn claim_nonce(
+    service: &ImService,
+    headers: &HeaderMap,
+    header_name: &str,
+    namespace: &str,
+    max_skew_ms: i64,
+) -> Result<(), AppError> {
+    let nonce = header(headers, header_name).ok_or_else(AppError::internal_auth_rejected)?;
+    let nonce_hash = sha256_base64_url(nonce.as_bytes());
+    let key = format!("auth:nonce:{namespace}:{nonce_hash}");
+    if !service
+        .claim_auth_nonce(&key, max_skew_ms.saturating_mul(2))
+        .await?
+    {
+        return Err(AppError::internal_auth_rejected());
+    }
+    Ok(())
 }
 
 pub fn internal_signature_headers(

@@ -2,6 +2,7 @@ library im_ui;
 
 export 'src/theme/im_tokens.dart';
 export 'src/theme/im_theme.dart';
+export 'src/theme/glass_theme.dart';
 export 'src/widgets/im_button.dart';
 export 'src/widgets/im_text_field.dart';
 export 'src/widgets/im_card.dart';
@@ -16,3 +17,4 @@ export 'src/widgets/gradient_background.dart';
 export 'src/layouts/layouts.dart';
 export 'src/widgets/animated_entrance.dart';
 export 'src/widgets/gradient_button.dart';
+export 'src/widgets/wechat_context_menu.dart';
