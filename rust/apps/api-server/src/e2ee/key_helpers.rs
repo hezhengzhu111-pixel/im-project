@@ -93,6 +93,51 @@ pub(crate) fn validate_pre_key_entries(entries: &[PreKeyEntry]) -> Result<(), Ap
     Ok(())
 }
 
+pub(crate) fn validate_backup_request(req: &UploadKeyBackupRequest) -> Result<(), AppError> {
+    if req.device_id.trim().is_empty() || req.device_id.len() > MAX_DEVICE_ID_LEN {
+        return Err(AppError::BadRequest("invalid deviceId".to_string()));
+    }
+    if req.backup_version != 1 {
+        return Err(AppError::BadRequest(
+            "unsupported backupVersion".to_string(),
+        ));
+    }
+    if req.encrypted_backup.is_empty() || req.encrypted_backup.len() > MAX_BACKUP_LEN {
+        return Err(AppError::BadRequest("invalid encryptedBackup".to_string()));
+    }
+    decode_base64_exact_len("backup salt", &req.salt, BACKUP_SALT_BYTES)?;
+
+    let envelope: EncryptedBackupEnvelope = serde_json::from_str(&req.encrypted_backup)
+        .map_err(|_| AppError::BadRequest("invalid encryptedBackup".to_string()))?;
+    if envelope.version != 1 || envelope.version != req.backup_version {
+        return Err(AppError::BadRequest("backup version mismatch".to_string()));
+    }
+    if envelope.kdf.name != "argon2id"
+        || envelope.kdf.memory_kib != 19 * 1024
+        || envelope.kdf.iterations != 2
+        || envelope.kdf.parallelism != 1
+        || envelope.kdf.hash_length != 32
+    {
+        return Err(AppError::BadRequest("unsupported backup KDF".to_string()));
+    }
+    if envelope.cipher.name != "aes-256-gcm" {
+        return Err(AppError::BadRequest(
+            "unsupported backup cipher".to_string(),
+        ));
+    }
+    decode_base64_exact_len("backup nonce", &envelope.cipher.nonce, BACKUP_NONCE_BYTES)?;
+    decode_base64_exact_len("backup mac", &envelope.cipher.mac, BACKUP_MAC_BYTES)?;
+    let ciphertext = B64
+        .decode(&envelope.cipher.ciphertext)
+        .map_err(|_| AppError::BadRequest("invalid backup ciphertext".to_string()))?;
+    if ciphertext.is_empty() || ciphertext.len() > MAX_BACKUP_CIPHERTEXT_BYTES {
+        return Err(AppError::BadRequest(
+            "invalid backup ciphertext".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// 校验每个 OTK 都有且仅有一个对应签名，且签名为合法 Ed25519 64 字节 Base64。
 ///
 /// 返回 id -> signature 的映射，供 handler 写入数据库。

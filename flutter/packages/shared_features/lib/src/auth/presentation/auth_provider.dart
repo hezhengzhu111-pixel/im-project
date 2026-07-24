@@ -175,10 +175,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
   ///
   /// Used by the HTTP adapter when a 401 refresh fails, ensuring the app does
   /// not stay in the authenticated state while every API call is rejected.
-  void invalidateSession() {
-    _wsClient.disconnect();
+  Future<void> invalidateSession() async {
+    await _wsClient.disconnect();
     _analytics.setUserId(null);
     state = const AuthState(status: AuthStatus.unauthenticated);
+    _httpClient.setAuthToken(null);
+    final secureStorage = _secureStorage;
+    if (secureStorage != null) {
+      await secureStorage.delete('access_token');
+      await secureStorage.delete('refresh_token');
+    }
+    await _sentMessageCache?.clearAll();
   }
 
   /// 登出当前用户。

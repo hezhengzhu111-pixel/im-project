@@ -1122,6 +1122,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatRecalled => '消息已撤回';
 
   @override
+  String get chatRecallAction => '撤回';
+
+  @override
   String get errorE2eeNotReady => '端到端加密协商尚未完成，请等待对方确认。';
 
   @override
@@ -1605,6 +1608,74 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get securityOnlineStatus => '显示在线状态';
+
+  @override
+  String get securityE2eeRecovery => '加密密钥恢复';
+
+  @override
+  String get securityE2eeRecoveryDesc => '备份身份密钥、恢复访问并撤销旧设备';
+
+  @override
+  String get securityE2eeBackup => '创建加密备份';
+
+  @override
+  String get securityE2eeBackupDesc => '使用独立恢复口令保护端到端加密身份';
+
+  @override
+  String get securityE2eeRestore => '恢复加密备份';
+
+  @override
+  String get securityE2eeRestoreDesc => '将身份迁移到新设备并撤销旧设备';
+
+  @override
+  String get securityE2eeDevices => '可信 E2EE 设备';
+
+  @override
+  String get securityE2eeDevicesDesc => '查看和撤销可接收加密消息的设备';
+
+  @override
+  String get securityE2eePassphrase => '恢复口令';
+
+  @override
+  String get securityE2eePassphraseConfirm => '确认恢复口令';
+
+  @override
+  String get securityE2eePassphraseMismatch => '两次口令必须一致且至少包含 12 个字符';
+
+  @override
+  String get securityE2eeBackupWarning =>
+      '备份仅包含长期身份密钥；一次性预密钥和消息会话绝不会进入备份。';
+
+  @override
+  String get securityE2eeRestoreWarning =>
+      '恢复会创建新设备、撤销旧设备并清空本地加密会话；历史加密消息可能仍不可恢复。';
+
+  @override
+  String get securityE2eeBackupSuccess => '加密密钥备份已更新';
+
+  @override
+  String get securityE2eeRestoreSuccess => '加密身份已恢复到新设备';
+
+  @override
+  String get securityE2eeOperationFailed => '加密密钥操作失败，请检查口令和网络后重试。';
+
+  @override
+  String get securityE2eeCurrentDevice => '当前设备';
+
+  @override
+  String get securityE2eeRevoke => '撤销';
+
+  @override
+  String get securityE2eeRevokeTitle => '撤销 E2EE 设备？';
+
+  @override
+  String get securityE2eeRevokeMessage => '该设备将无法继续接收加密消息，受影响的会话会轮换密钥。';
+
+  @override
+  String get securityE2eeRevokeSuccess => 'E2EE 设备已撤销';
+
+  @override
+  String get securityE2eeNoDevices => '没有活跃的 E2EE 设备';
 
   @override
   String get aiAssistant => 'AI 助手';

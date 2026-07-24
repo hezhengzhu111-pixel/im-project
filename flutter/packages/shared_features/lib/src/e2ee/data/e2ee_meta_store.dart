@@ -4,9 +4,11 @@ import 'package:im_core/core.dart';
 
 /// Stores E2EE ephemeral metadata in SecureStorage.
 class E2eeMetaStore {
-  E2eeMetaStore(this._storage);
+  E2eeMetaStore(this._storage, {String namespace = ''})
+      : _namespace = namespace.trim();
 
   final SecureStoragePort _storage;
+  final String _namespace;
 
   static const _statusPrefix = 'e2ee:status:';
   static const _remoteDevicePrefix = 'e2ee:remote_device:';
@@ -16,66 +18,88 @@ class E2eeMetaStore {
   static const _deviceIdKey = 'e2ee_device_id';
 
   Future<String> getSessionStatus(String sessionId) async {
-    return await _storage.read('$_statusPrefix$sessionId') ?? 'plaintext';
+    return await _storage.read(_key('$_statusPrefix$sessionId')) ??
+        'plaintext';
   }
 
   Future<void> setSessionStatus(String sessionId, String status) async {
-    await _storage.write('$_statusPrefix$sessionId', status);
+    await _storage.write(_key('$_statusPrefix$sessionId'), status);
   }
 
   Future<String?> getRemoteDeviceId(String sessionId) async {
-    return await _storage.read('$_remoteDevicePrefix$sessionId');
+    return await _storage.read(_key('$_remoteDevicePrefix$sessionId'));
   }
 
   Future<void> setRemoteDeviceId(String sessionId, String deviceId) async {
-    await _storage.write('$_remoteDevicePrefix$sessionId', deviceId);
+    await _storage.write(_key('$_remoteDevicePrefix$sessionId'), deviceId);
   }
 
   Future<String?> getPendingHandshake(String sessionId) async {
-    return await _storage.read('$_handshakePrefix$sessionId');
+    return await _storage.read(_key('$_handshakePrefix$sessionId'));
   }
 
   Future<void> setPendingHandshake(String sessionId, String handshake) async {
-    await _storage.write('$_handshakePrefix$sessionId', handshake);
+    await _storage.write(_key('$_handshakePrefix$sessionId'), handshake);
   }
 
   Future<void> clearPendingHandshake(String sessionId) async {
-    await _storage.delete('$_handshakePrefix$sessionId');
+    await _storage.delete(_key('$_handshakePrefix$sessionId'));
   }
 
   Future<String?> getVerifyPhrase(String sessionId) async {
-    return await _storage.read('$_verifyPhrasePrefix$sessionId');
+    return await _storage.read(_key('$_verifyPhrasePrefix$sessionId'));
   }
 
   Future<void> setVerifyPhrase(String sessionId, String phrase) async {
-    await _storage.write('$_verifyPhrasePrefix$sessionId', phrase);
+    await _storage.write(_key('$_verifyPhrasePrefix$sessionId'), phrase);
   }
 
   Future<String> getOrCreateDeviceId() async {
-    var deviceId = await _storage.read(_deviceIdKey);
+    var deviceId = await _storage.read(_key(_deviceIdKey));
     if (deviceId == null) {
-      deviceId = _generateUuid();
-      await _storage.write(_deviceIdKey, deviceId);
+      deviceId = generateDeviceId();
+      await _storage.write(_key(_deviceIdKey), deviceId);
     }
     return deviceId;
   }
 
+  /// Generates a new opaque device identifier without persisting it.
+  String generateDeviceId() => _generateUuid();
+
+  /// Replaces the current device identifier after a successful recovery.
+  Future<void> setDeviceId(String deviceId) async {
+    if (!_isUuid(deviceId)) {
+      throw const FormatException('Invalid E2EE device identifier');
+    }
+    await _storage.write(_key(_deviceIdKey), deviceId);
+  }
+
   Future<List<int>> getPublishedOtkIds(String deviceId) async {
-    final raw = await _storage.read('$_otkPublishedPrefix$deviceId');
+    final raw = await _storage.read(_key('$_otkPublishedPrefix$deviceId'));
     if (raw == null || raw.isEmpty) return [];
     return raw.split(',').map(int.parse).toList();
   }
 
   Future<void> setPublishedOtkIds(String deviceId, List<int> ids) async {
-    await _storage.write('$_otkPublishedPrefix$deviceId', ids.join(','));
+    await _storage.write(
+      _key('$_otkPublishedPrefix$deviceId'),
+      ids.join(','),
+    );
   }
 
   Future<void> clearSession(String sessionId) async {
-    await _storage.delete('$_statusPrefix$sessionId');
-    await _storage.delete('$_remoteDevicePrefix$sessionId');
-    await _storage.delete('$_handshakePrefix$sessionId');
-    await _storage.delete('$_verifyPhrasePrefix$sessionId');
+    await _storage.delete(_key('$_statusPrefix$sessionId'));
+    await _storage.delete(_key('$_remoteDevicePrefix$sessionId'));
+    await _storage.delete(_key('$_handshakePrefix$sessionId'));
+    await _storage.delete(_key('$_verifyPhrasePrefix$sessionId'));
   }
+
+  Future<void> clearPublishedOtkIds(String deviceId) async {
+    await _storage.delete(_key('$_otkPublishedPrefix$deviceId'));
+  }
+
+  String _key(String key) =>
+      _namespace.isEmpty ? key : 'account:$_namespace:$key';
 
   String _generateUuid() {
     final rng = Random.secure();
@@ -91,4 +115,8 @@ class E2eeMetaStore {
         '${parts.sublist(8, 10).join()}-'
         '${parts.sublist(10, 16).join()}';
   }
+
+  static bool _isUuid(String value) => RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      ).hasMatch(value);
 }

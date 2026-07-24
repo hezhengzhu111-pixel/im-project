@@ -201,9 +201,9 @@ class OutboxMessage {
 
 /// Abstract port for outbox operations.
 ///
-/// Platform-specific implementations (IndexedDB for Web, SharedPreferences for
-/// Mobile) provide the actual persistence. The ChatNotifier depends on this
-/// interface, not on a concrete implementation.
+/// Platform-specific implementations provide the actual persistence. The
+/// The shared chat notifier depends on this interface, not on a concrete
+/// implementation.
 abstract class OutboxPort {
   /// Stream of outbox events for UI updates.
   Stream<OutboxEvent> get events;

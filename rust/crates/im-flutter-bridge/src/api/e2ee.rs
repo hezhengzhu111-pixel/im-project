@@ -300,6 +300,7 @@ pub fn generate_key_bundle_json(otk_count: u32) -> Result<String> {
     }
 
     let result = serde_json::json!({
+        "bridge_api_version": 1,
         "identity_key_pair_bincode": b64(&identity_key_pair_bytes),
         "signing_public_key": b64(&key_bundle.signing_key_pair.public_key.0),
         "signing_private_key_bytes": b64(&key_bundle.signing_key_pair.private_key.0),
@@ -936,6 +937,19 @@ mod tests {
                 "OTK public key must not be all zeros"
             );
         }
+    }
+
+    #[test]
+    fn generated_bundle_reports_bridge_api_version() {
+        let json = generate_key_bundle_json(1).expect("generate key bundle JSON");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse bundle JSON");
+        assert_eq!(value["bridge_api_version"], 1);
+        assert_eq!(
+            value["public_bundle"]["one_time_pre_keys"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
     }
 
     #[test]

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import importlib
 import hashlib
+import ipaddress
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +14,8 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
+from urllib.parse import urlsplit
 
 from deploy_utils import compose_base_command, DeploymentConfig, fatal, run_command
 from . import paths
@@ -25,6 +28,7 @@ from .progress import stage as progress_stage, subtask as progress_subtask
 @dataclass(frozen=True)
 class BuildOptions:
     profile: str = "release"
+    environment: str = "local"
     clean: bool = False
     skip_rust: bool = False
     skip_web: bool = False
@@ -35,6 +39,87 @@ class BuildOptions:
     parallel: bool = True
 
 
+@dataclass(frozen=True)
+class ClientBuildConfig:
+    """Compile-time client configuration safe to record in build metadata."""
+
+    environment: str
+    api_base_url: str
+    ws_base_url: str
+    endpoint_id: str
+    app_name: str
+    publisher: str
+    app_id: str
+    app_user_model_id: str
+    toast_activator_guid: str
+    uri_scheme: str
+    window_policy: str
+    trace_id: str
+    version: str
+    commit: str
+
+    def dart_defines(self) -> list[str]:
+        return [
+            f"--dart-define=APP_ENV={self.environment}",
+            f"--dart-define=API_BASE_URL={self.api_base_url}",
+            f"--dart-define=WS_BASE_URL={self.ws_base_url}",
+            f"--dart-define=BUILD_VERSION={self.version}",
+            f"--dart-define=BUILD_COMMIT={self.commit}",
+            f"--dart-define=ENDPOINT_ID={self.endpoint_id}",
+            f"--dart-define=WINDOWS_APP_NAME={self.app_name}",
+            f"--dart-define=WINDOWS_AUMID={self.app_user_model_id}",
+            f"--dart-define=WINDOWS_TOAST_GUID={self.toast_activator_guid}",
+            f"--dart-define=APP_URI_SCHEME={self.uri_scheme}",
+            f"--dart-define=WINDOW_POLICY={self.window_policy}",
+            f"--dart-define=CLIENT_TRACE_ID={self.trace_id}",
+        ]
+
+    def metadata(self) -> dict[str, str | int]:
+        """Return non-secret metadata; endpoint URLs are intentionally omitted."""
+        return {
+            "schemaVersion": 1,
+            "environment": self.environment,
+            "version": self.version,
+            "commit": self.commit,
+            "endpointId": self.endpoint_id,
+            "appName": self.app_name,
+            "publisher": self.publisher,
+            "appId": self.app_id,
+            "appUserModelId": self.app_user_model_id,
+            "toastActivatorGuid": self.toast_activator_guid,
+            "uriScheme": self.uri_scheme,
+            "windowPolicy": self.window_policy,
+            "traceId": self.trace_id,
+        }
+
+
+_ENDPOINT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_WINDOWS_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
+_GUID_RE = re.compile(
+    r"^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-"
+    r"[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\}?$"
+)
+_URI_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{1,31}$")
+_NON_RELEASE_HOST_SUFFIXES = (
+    ".example",
+    ".example.com",
+    ".example.net",
+    ".example.org",
+    ".invalid",
+    ".test",
+)
+_ARTIFACT_MARKERS = (
+    "localhost",
+    "127.0.0.1",
+    "http://",
+    "ws://",
+    ".invalid",
+    ".test",
+    ".example",
+)
+
+
 DOCKER_IMAGES = {
     "im-api-server": "im-project-sit/im-api-server:latest",
     "im-server": "im-project-sit/im-server:latest",
@@ -42,6 +127,249 @@ DOCKER_IMAGES = {
     "im-admin-server": "im-project-sit/im-admin-server:latest",
     "im-spring-ai": "im-project-sit/im-spring-ai:latest",
 }
+
+
+def _git_commit() -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(paths.PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else "unknown"
+
+
+def _pubspec_version(app_dir: Path) -> str:
+    pubspec = app_dir / "pubspec.yaml"
+    if not pubspec.is_file():
+        raise RuntimeError(f"Flutter pubspec is missing: {paths.relative(pubspec)}")
+    for raw in pubspec.read_text(encoding="utf-8").splitlines():
+        if raw.startswith("version:"):
+            value = raw.partition(":")[2].strip()
+            if value:
+                return value
+    raise RuntimeError(f"Flutter pubspec has no version: {paths.relative(pubspec)}")
+
+
+def _is_loopback_host(host: str) -> bool:
+    lowered = host.rstrip(".").lower()
+    if lowered in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        address = ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _validate_client_endpoint(
+    name: str,
+    value: str,
+    *,
+    expected_scheme: str,
+    release: bool,
+) -> str:
+    if not value:
+        raise ValueError(f"{name} must be configured explicitly")
+    parsed = urlsplit(value)
+    allowed_schemes = {expected_scheme} if release else {
+        expected_scheme,
+        "http" if expected_scheme == "https" else "ws",
+    }
+    if parsed.scheme.lower() not in allowed_schemes:
+        expected = expected_scheme.upper() if release else "/".join(sorted(allowed_schemes)).upper()
+        raise ValueError(f"{name} must use {expected}")
+    if not parsed.hostname:
+        raise ValueError(f"{name} must be an absolute URL with a hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{name} must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"{name} must not contain a query string or fragment")
+    host = parsed.hostname.rstrip(".").lower()
+    if release and _is_loopback_host(host):
+        raise ValueError(f"{name} must not use localhost, loopback, or an unspecified address")
+    if release and (
+        host in {"example.com", "example.net", "example.org"}
+        or host.endswith(_NON_RELEASE_HOST_SUFFIXES)
+    ):
+        raise ValueError(f"{name} must not use a reserved example/test domain")
+    return value.rstrip("/")
+
+
+def resolve_desktop_build_config(
+    deployment_environment: str,
+    build_profile: str,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> ClientBuildConfig:
+    """Resolve and validate Desktop compile-time configuration.
+
+    Release builds are fail-closed: HTTPS/WSS endpoints and a stable endpoint
+    identifier must be explicitly supplied through the runtime environment.
+    """
+    values = os.environ if environment is None else environment
+    release = build_profile == "release"
+    api_base = values.get("IM_CLIENT_API_BASE_URL", "").strip()
+    ws_base = values.get("IM_CLIENT_WS_BASE_URL", "").strip()
+    endpoint_id = values.get("IM_CLIENT_ENDPOINT_ID", "").strip()
+    app_name = values.get("IM_CLIENT_APP_NAME", "").strip()
+    publisher = values.get("IM_CLIENT_PUBLISHER", "").strip()
+    app_id = values.get("IM_CLIENT_WINDOWS_APP_ID", "").strip()
+    app_user_model_id = values.get("IM_CLIENT_WINDOWS_AUMID", "").strip()
+    toast_activator_guid = values.get("IM_CLIENT_TOAST_ACTIVATOR_GUID", "").strip()
+    uri_scheme = values.get("IM_CLIENT_URI_SCHEME", "").strip().lower()
+    window_policy = values.get("IM_CLIENT_WINDOW_POLICY", "").strip().lower()
+    trace_id = values.get("IM_CLIENT_TRACE_ID", "").strip()
+
+    if not release and deployment_environment == "local":
+        api_base = api_base or "http://127.0.0.1:8082"
+        ws_base = ws_base or "ws://127.0.0.1:8082"
+        endpoint_id = endpoint_id or "local-loopback"
+        app_name = app_name or "IM Desktop Development"
+        publisher = publisher or "Local Development"
+        app_id = app_id or "{9D56EE62-DB6E-4EEB-97A7-406A98314F2B}"
+        app_user_model_id = app_user_model_id or "local.im.desktop.development"
+        toast_activator_guid = (
+            toast_activator_guid or "{91ED1D0C-9A30-4F31-94E5-3D7483A4F92A}"
+        )
+        uri_scheme = uri_scheme or "im"
+        window_policy = window_policy or "tray-on-close"
+
+    if release and deployment_environment not in {"sit", "prod"}:
+        raise ValueError(
+            "Desktop release builds require the explicit sit or prod deployment profile"
+        )
+    api_base = _validate_client_endpoint(
+        "IM_CLIENT_API_BASE_URL",
+        api_base,
+        expected_scheme="https",
+        release=release,
+    )
+    ws_base = _validate_client_endpoint(
+        "IM_CLIENT_WS_BASE_URL",
+        ws_base,
+        expected_scheme="wss",
+        release=release,
+    )
+    if not _ENDPOINT_ID_RE.fullmatch(endpoint_id):
+        raise ValueError(
+            "IM_CLIENT_ENDPOINT_ID must be 1-64 characters using letters, digits, '.', '_', ':', or '-'"
+        )
+    if trace_id and not _TRACE_ID_RE.fullmatch(trace_id):
+        raise ValueError(
+            "IM_CLIENT_TRACE_ID must be at most 64 safe identifier characters"
+        )
+    identity_values = {
+        "IM_CLIENT_APP_NAME": app_name,
+        "IM_CLIENT_PUBLISHER": publisher,
+        "IM_CLIENT_WINDOWS_APP_ID": app_id,
+        "IM_CLIENT_WINDOWS_AUMID": app_user_model_id,
+        "IM_CLIENT_TOAST_ACTIVATOR_GUID": toast_activator_guid,
+        "IM_CLIENT_URI_SCHEME": uri_scheme,
+        "IM_CLIENT_WINDOW_POLICY": window_policy,
+    }
+    for name, value in identity_values.items():
+        if not value:
+            raise ValueError(f"{name} must be configured explicitly")
+        if any(character in value for character in ("\r", "\n", '"', ";")):
+            raise ValueError(f"{name} contains unsafe installer characters")
+    if len(app_name) > 80 or len(publisher) > 80:
+        raise ValueError("IM_CLIENT_APP_NAME and IM_CLIENT_PUBLISHER must be at most 80 characters")
+    if release and any(
+        marker in f"{app_name} {publisher} {app_user_model_id}".lower()
+        for marker in ("example", "development", "im client", "im desktop")
+    ):
+        raise ValueError("Windows release identity must not use example/development product branding")
+    if not _GUID_RE.fullmatch(app_id):
+        raise ValueError("IM_CLIENT_WINDOWS_APP_ID must be a UUID")
+    if not _WINDOWS_ID_RE.fullmatch(app_user_model_id):
+        raise ValueError("IM_CLIENT_WINDOWS_AUMID is not a valid AppUserModelID")
+    if not _GUID_RE.fullmatch(toast_activator_guid):
+        raise ValueError("IM_CLIENT_TOAST_ACTIVATOR_GUID must be a UUID")
+    if not _URI_SCHEME_RE.fullmatch(uri_scheme):
+        raise ValueError("IM_CLIENT_URI_SCHEME must be a lowercase URI scheme")
+    if window_policy not in {
+        "exit",
+        "tray-on-close",
+        "tray-on-close-and-minimize",
+    }:
+        raise ValueError(
+            "IM_CLIENT_WINDOW_POLICY must be exit, tray-on-close, or "
+            "tray-on-close-and-minimize"
+        )
+
+    app_dir = paths.FLUTTER_WORK / "apps" / "desktop"
+    return ClientBuildConfig(
+        environment=deployment_environment,
+        api_base_url=api_base,
+        ws_base_url=ws_base,
+        endpoint_id=endpoint_id,
+        app_name=app_name,
+        publisher=publisher,
+        app_id=app_id,
+        app_user_model_id=app_user_model_id,
+        toast_activator_guid=toast_activator_guid,
+        uri_scheme=uri_scheme,
+        window_policy=window_policy,
+        trace_id=trace_id,
+        version=_pubspec_version(app_dir),
+        commit=_git_commit(),
+    )
+
+
+def _write_client_build_metadata(output_dir: Path, config: ClientBuildConfig) -> Path:
+    metadata_path = output_dir / "build-metadata.json"
+    metadata_path.write_text(
+        json.dumps(config.metadata(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return metadata_path
+
+
+def scan_release_artifacts(root: Path, *, production: bool = False) -> None:
+    """Fail when a release client artifact contains unsafe endpoint/debug markers."""
+    if not root.is_dir():
+        raise RuntimeError(f"Artifact scan root is missing: {paths.relative(root)}")
+    markers = list(_ARTIFACT_MARKERS)
+    markers.extend(
+        value
+        for value in (str(paths.PROJECT_ROOT), str(paths.WORK_DIR))
+        if value
+    )
+    if production:
+        markers.extend(("IM Acceptance Test", "test-signed"))
+    encoded_markers: list[tuple[str, bytes]] = []
+    for marker in markers:
+        lowered = marker.lower()
+        encoded_markers.append((marker, lowered.encode("utf-8")))
+        encoded_markers.append((marker, lowered.encode("utf-16-le")))
+
+    findings: list[str] = []
+    overlap = max(len(encoded) for _label, encoded in encoded_markers) - 1
+    for artifact in sorted(path for path in root.rglob("*") if path.is_file()):
+        matched: set[str] = set()
+        tail = b""
+        with artifact.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                content = (tail + chunk).lower()
+                matched.update(
+                    label
+                    for label, encoded in encoded_markers
+                    if encoded in content
+                )
+                tail = content[-overlap:] if overlap > 0 else b""
+        matched_labels = sorted(matched)
+        if matched_labels:
+            findings.append(
+                f"{paths.relative(artifact)}: {', '.join(matched_labels)}"
+            )
+    if findings:
+        raise RuntimeError(
+            "Release artifact safety scan failed:\n  - " + "\n  - ".join(findings)
+        )
 
 
 def _run(command: Sequence[object], *, cwd: Path, env: dict[str, str] | None = None, capture_output: bool = False):
@@ -279,11 +607,24 @@ def build_web(profile: str) -> None:
     print(f"[BUILD] Flutter web: {paths.relative(output_dir)}")
 
 
-def build_desktop(profile: str) -> None:
+def build_desktop(
+    profile: str,
+    *,
+    deployment_environment: str = "local",
+    client_config: ClientBuildConfig | None = None,
+) -> None:
     """Build Flutter desktop (Windows) app."""
+    if platform.system() != "Windows":
+        raise RuntimeError(
+            "Flutter Windows desktop builds must run on a Windows host/runner"
+        )
     flutter = _ensure_tool("flutter", ["flutter"])
     desktop_dir = paths.FLUTTER_WORK / "apps" / "desktop"
     output_dir = paths.DIST_DIR / "flutter" / "desktop"
+    client_config = client_config or resolve_desktop_build_config(
+        deployment_environment,
+        profile,
+    )
 
     if output_dir.exists():
         shutil.rmtree(output_dir)
@@ -299,7 +640,17 @@ def build_desktop(profile: str) -> None:
     local_build = desktop_dir / "build" / "windows" / "x64" / "runner" / profile_dir
 
     _run([flutter, "pub", "get"], cwd=desktop_dir, env=_flutter_env())
-    _run([flutter, "build", "windows", f"--{profile}"], cwd=desktop_dir, env=_flutter_env())
+    _run(
+        [
+            flutter,
+            "build",
+            "windows",
+            f"--{profile}",
+            *client_config.dart_defines(),
+        ],
+        cwd=desktop_dir,
+        env=_flutter_env(),
+    )
 
     if not local_build.is_dir():
         raise RuntimeError(f"Flutter desktop build did not produce {paths.relative(local_build)}")
@@ -313,6 +664,12 @@ def build_desktop(profile: str) -> None:
         print(f"[WARNING] Rust bridge DLL not found at {paths.relative(bridge_dll)}")
 
     shutil.copytree(local_build, output_dir)
+    _write_client_build_metadata(output_dir, client_config)
+    if profile == "release":
+        scan_release_artifacts(
+            output_dir,
+            production=deployment_environment == "prod",
+        )
     print(f"[BUILD] Flutter desktop: {paths.relative(output_dir)}")
 
 
@@ -466,7 +823,10 @@ def build_all(
 
         if not options.skip_desktop:
             try:
-                build_desktop(options.profile)
+                build_desktop(
+                    options.profile,
+                    deployment_environment=options.environment,
+                )
             except BaseException as exc:
                 if not progress_parent:
                     progress_subtask("components", "flutter-desktop", "failed", detail=str(exc))
@@ -516,21 +876,13 @@ def build_all(
 def _write_manifest(options: BuildOptions) -> None:
     """Write build manifest with metadata."""
     generated_at = datetime.now(timezone.utc).isoformat()
-    commit_result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(paths.PROJECT_ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
+    commit = _git_commit()
     build_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{commit[:12]}"
     manifest = {
         "schemaVersion": 2,
         "buildId": build_id,
         "profile": options.profile,
+        "environment": options.environment,
         "buildTime": generated_at,
         "commit": commit,
         "paths": {

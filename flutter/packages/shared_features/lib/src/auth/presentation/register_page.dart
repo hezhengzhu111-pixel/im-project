@@ -164,17 +164,22 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                 ),
               ),
               const SizedBox(height: 32),
-              TextField(
-                controller: _usernameController,
+              Semantics(
+                identifier: 'im.register.username',
+                child: TextField(
+                  controller: _usernameController,
                 style: const TextStyle(fontSize: 15),
                 decoration: _inputDecoration(
                   hint: '用户名',
                   prefixIcon: Icons.person_outline,
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _passwordController,
+              Semantics(
+                identifier: 'im.register.password',
+                child: TextField(
+                  controller: _passwordController,
                 obscureText: _obscurePassword,
                 style: const TextStyle(fontSize: 15),
                 decoration: _inputDecoration(
@@ -193,11 +198,14 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                           () => _obscurePassword = !_obscurePassword);
                     },
                   ),
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _confirmPasswordController,
+              Semantics(
+                identifier: 'im.register.confirm-password',
+                child: TextField(
+                  controller: _confirmPasswordController,
                 obscureText: _obscureConfirm,
                 style: const TextStyle(fontSize: 15),
                 decoration: _inputDecoration(
@@ -216,14 +224,17 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                           () => _obscureConfirm = !_obscureConfirm);
                     },
                   ),
+                  ),
                 ),
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
                 height: 44,
-                child: ElevatedButton(
-                  onPressed: _isLoading ? null : _register,
+                child: Semantics(
+                  identifier: 'im.register.submit',
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _register,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: ImTokens.wechatGreen,
                     disabledBackgroundColor:
@@ -249,7 +260,8 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                           ),
-                        ),
+                          ),
+                  ),
                 ),
               ),
               const SizedBox(height: 20),
@@ -263,14 +275,18 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                       fontSize: 13,
                     ),
                   ),
-                  GestureDetector(
-                    onTap: () => context.go('/login'),
+                  Semantics(
+                    identifier: 'im.register.open-login',
+                    link: true,
+                    child: GestureDetector(
+                      onTap: () => context.go('/login'),
                     child: const Text(
                       '立即登录',
                       style: TextStyle(
                         color: ImTokens.wechatGreen,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
+                      ),
                       ),
                     ),
                   ),

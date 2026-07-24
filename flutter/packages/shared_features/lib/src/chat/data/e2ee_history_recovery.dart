@@ -23,8 +23,8 @@ class E2eeRecoveryResult {
 /// Pure logic for E2EE history message recovery.
 ///
 /// This module extracts the "how to decrypt or restore an encrypted message"
-/// logic from [ChatNotifierWithOutbox._decryptLoadedMessage] and
-/// [ChatNotifierWithOutbox._decryptOwnSentMessage] into testable functions.
+/// logic from the shared chat notifier's history-decryption path into
+/// testable functions.
 ///
 /// No Riverpod, no StateNotifier, no direct state mutation.
 class E2eeHistoryRecovery {

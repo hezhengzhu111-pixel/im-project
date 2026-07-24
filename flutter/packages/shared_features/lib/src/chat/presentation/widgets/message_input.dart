@@ -270,21 +270,29 @@ class _MessageInputState extends ConsumerState<MessageInput> {
       builder: (context) => SafeArea(
         child: Wrap(
           children: [
-            ListTile(
-              leading: const Icon(Icons.image),
-              title: Text(loc.chatImage),
-              onTap: () {
-                Navigator.pop(context);
-                _pickAndSendImage();
-              },
+            Semantics(
+              identifier: 'im.chat.attachment.image',
+              button: true,
+              child: ListTile(
+                leading: const Icon(Icons.image),
+                title: Text(loc.chatImage),
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendImage();
+                },
+              ),
             ),
-            ListTile(
-              leading: const Icon(Icons.insert_drive_file),
-              title: Text(loc.chatFile),
-              onTap: () {
-                Navigator.pop(context);
-                _pickAndSendFile();
-              },
+            Semantics(
+              identifier: 'im.chat.attachment.file',
+              button: true,
+              child: ListTile(
+                leading: const Icon(Icons.insert_drive_file),
+                title: Text(loc.chatFile),
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickAndSendFile();
+                },
+              ),
             ),
           ],
         ),
@@ -323,6 +331,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                   child: OutboxIndicator(),
                 ),
                 Semantics(
+                  identifier: 'im.chat.add-attachment',
                   label: loc.a11yAddAttachment,
                   button: true,
                   child: _InputIconButton(
@@ -332,6 +341,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                   ),
                 ),
                 Semantics(
+                  identifier: 'im.chat.emoji',
                   label: 'Emoji',
                   button: true,
                   child: _InputIconButton(
@@ -345,6 +355,7 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                   ),
                 ),
                 Semantics(
+                  identifier: 'im.chat.voice',
                   label: loc.a11yVoiceInput,
                   button: true,
                   enabled: false,
@@ -357,8 +368,10 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                 Expanded(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 36),
-                    child: TextField(
-                      controller: _controller,
+                    child: Semantics(
+                      identifier: 'im.chat.message-input',
+                      child: TextField(
+                        controller: _controller,
                       focusNode: widget.focusNode,
                       textInputAction: TextInputAction.send,
                       keyboardType: TextInputType.multiline,
@@ -389,12 +402,14 @@ class _MessageInputState extends ConsumerState<MessageInput> {
                       ),
                       minLines: 1,
                       maxLines: 4,
-                      onSubmitted: (_) => _handleSend(),
+                        onSubmitted: (_) => _handleSend(),
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 6),
                 Semantics(
+                  identifier: 'im.chat.send',
                   label: loc.a11ySendMessage,
                   button: true,
                   child: FilledButton(

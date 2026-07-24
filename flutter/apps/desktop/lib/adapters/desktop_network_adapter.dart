@@ -4,20 +4,37 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:im_core/core.dart';
 
+const _clientTraceId = String.fromEnvironment('CLIENT_TRACE_ID');
+
 /// Desktop HTTP client adapter using Dio with token-based auth.
 ///
 /// Unlike the web adapter which uses cookies, the desktop adapter stores
 /// and sends auth tokens via the Authorization header.
 class DesktopNetworkService implements HttpClientPort {
-  DesktopNetworkService({required String baseUrl, SecureStoragePort? secureStorage})
+  DesktopNetworkService({
+    required String baseUrl,
+    SecureStoragePort? secureStorage,
+    HttpClientAdapter? adapter,
+    void Function()? onAuthFailure,
+  })
       : _baseUrl = baseUrl,
         _dio = Dio(BaseOptions(
           baseUrl: baseUrl,
           connectTimeout: const Duration(seconds: 30),
           receiveTimeout: const Duration(seconds: 30),
           sendTimeout: const Duration(seconds: 30),
+          headers: _clientTraceId.isEmpty
+              ? null
+              : const {'x-trace-id': _clientTraceId},
         )) {
-    _authInterceptor = _AuthInterceptor(_dio, secureStorage);
+    if (adapter != null) {
+      _dio.httpClientAdapter = adapter;
+    }
+    _authInterceptor = _AuthInterceptor(
+      _dio,
+      secureStorage,
+      onAuthFailure: onAuthFailure,
+    );
     _dio.interceptors.addAll([
       _authInterceptor,
     ]);
@@ -26,6 +43,12 @@ class DesktopNetworkService implements HttpClientPort {
   final Dio _dio;
   final String _baseUrl;
   late final _AuthInterceptor _authInterceptor;
+
+  void Function()? get onAuthFailure => _authInterceptor.onAuthFailure;
+
+  set onAuthFailure(void Function()? callback) {
+    _authInterceptor.onAuthFailure = callback;
+  }
 
   @override
   String get baseUrl => _baseUrl;
@@ -157,7 +180,11 @@ class DesktopNetworkService implements HttpClientPort {
 }
 
 class _AuthInterceptor extends Interceptor {
-  _AuthInterceptor(this._dio, this._secureStorage) {
+  _AuthInterceptor(
+    this._dio,
+    this._secureStorage, {
+    this.onAuthFailure,
+  }) {
     _loadTokenFromStorage();
   }
   final Dio _dio;
@@ -165,6 +192,7 @@ class _AuthInterceptor extends Interceptor {
   bool _isRefreshing = false;
   final List<Completer<void>> _refreshQueue = [];
   String? _authToken;
+  void Function()? onAuthFailure;
 
   /// Pre-load token from secure storage into memory cache.
   Future<void> _loadTokenFromStorage() async {
@@ -277,6 +305,11 @@ class _AuthInterceptor extends Interceptor {
         _authToken = null;
         await _secureStorage?.delete('access_token');
         await _secureStorage?.delete('refresh_token');
+        try {
+          onAuthFailure?.call();
+        } catch (_) {
+          // Authentication invalidation must not mask the original HTTP error.
+        }
         handler.next(err);
       } finally {
         _isRefreshing = false;

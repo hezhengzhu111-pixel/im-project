@@ -197,7 +197,8 @@ CREATE TABLE IF NOT EXISTS e2ee_one_time_pre_keys (
   created_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   consumed_time DATETIME NULL COMMENT '消费时间',
   PRIMARY KEY (id),
-  KEY idx_otp_user_device_consumed (user_id, device_id, consumed)
+  KEY idx_otp_user_device_consumed (user_id, device_id, consumed),
+  UNIQUE KEY uk_e2ee_otk_device_client_id (user_id, device_id, pre_key_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='E2EE一次性预密钥池';
 
 -- E2EE 一次性预密钥 claim 幂等表
@@ -283,7 +284,10 @@ CREATE TABLE IF NOT EXISTS e2ee_group_epochs (
 CREATE TABLE IF NOT EXISTS e2ee_key_backups (
   user_id              BIGINT NOT NULL COMMENT '用户ID',
   encrypted_backup_json TEXT NOT NULL COMMENT '加密的备份数据JSON',
-  salt                 VARCHAR(64) NOT NULL COMMENT 'PBKDF2盐值(Base64)',
+  salt                 VARCHAR(64) NOT NULL COMMENT '客户端KDF盐值(Base64)',
+  source_device_id     VARCHAR(64) NULL COMMENT '创建备份的E2EE设备ID',
+  backup_version       INT NOT NULL DEFAULT 0 COMMENT '备份格式版本；0表示尚无备份',
+  backup_format        VARCHAR(32) NOT NULL DEFAULT 'none' COMMENT '客户端加密格式',
   updated_time         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='E2EE密钥备份表';

@@ -12,6 +12,7 @@ dependencies:
   flutter_riverpod: ^2.5.1
   go_router: ^13.0.0
   meta: ^1.11.0
+  cryptography: 2.9.0
   im_core:
     path: ../core
   im_core_flutter:

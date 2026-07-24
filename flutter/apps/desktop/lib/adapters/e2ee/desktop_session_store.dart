@@ -1,11 +1,10 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:im_core/core.dart';
 import 'package:im_shared_features/e2ee.dart';
 
-/// Desktop implementation of [E2eeSessionStore]
-/// using [FlutterSecureStorage].
+/// Desktop implementation of [E2eeSessionStore] using secure storage.
 ///
 /// Stores E2EE ratchet session states as v3 envelope JSON strings.
 /// Uses OS-level secure storage (Keychain on macOS, libsecret on
@@ -13,11 +12,23 @@ import 'package:im_shared_features/e2ee.dart';
 /// SharedPreferences, ensuring session states are never written
 /// to plaintext files.
 class DesktopSessionStore implements E2eeSessionStore {
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  DesktopSessionStore({
+    required String accountId,
+    required SecureStoragePort storage,
+  })  : _storage = storage,
+        _namespace = sha256.convert(utf8.encode(accountId)).toString() {
+    if (accountId.trim().isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+  }
+
+  final SecureStoragePort _storage;
+  final String _namespace;
 
   static const _sessionStateEnvelopeVersion = 3;
   static const _sessionStateAlgorithm = 'rust-x25519-x3dh-dr-v1';
   static const _kPrefix = 'e2ee_session_';
+  static const _indexKey = 'e2ee_session_index';
 
   @override
   Future<void> init() async {
@@ -70,10 +81,21 @@ class DesktopSessionStore implements E2eeSessionStore {
       'direction': direction,
     };
 
-    await _storage.write(
-      key: '$_kPrefix$sessionId',
-      value: jsonEncode(envelope),
+    final storageKey = _sessionStorageKey(
+      sessionId,
+      localDeviceId,
+      remoteDeviceId,
     );
+    await _storage.write(storageKey, jsonEncode(envelope));
+    final index = await _readIndex();
+    index.removeWhere((entry) => entry['key'] == storageKey);
+    index.add({
+      'key': storageKey,
+      'sessionId': sessionId,
+      'localDeviceId': localDeviceId,
+      'remoteDeviceId': remoteDeviceId,
+    });
+    await _writeIndex(index);
   }
 
   // -------------------------------------------------------------------------
@@ -87,7 +109,9 @@ class DesktopSessionStore implements E2eeSessionStore {
     required String remoteUserId,
     required String remoteDeviceId,
   }) async {
-    final raw = await _storage.read(key: '$_kPrefix$sessionId');
+    final raw = await _storage.read(
+      _sessionStorageKey(sessionId, localDeviceId, remoteDeviceId),
+    );
     if (raw == null) return null;
 
     try {
@@ -141,39 +165,36 @@ class DesktopSessionStore implements E2eeSessionStore {
     required String sessionId,
     required String localDeviceId,
   }) async {
-    final raw = await _storage.read(key: '$_kPrefix$sessionId');
-    if (raw == null) return null;
-
-    try {
-      final stored = jsonDecode(raw) as Map<String, dynamic>;
-      if (stored['version'] != _sessionStateEnvelopeVersion) {
-        return null;
+    final entries = await _readIndex();
+    for (final entry in entries) {
+      if (entry['sessionId'] != sessionId ||
+          entry['localDeviceId'] != localDeviceId) {
+        continue;
       }
-
-      final storedUserId = stored['userId'] as String? ?? '';
-      final storedLocalDeviceId = stored['localDeviceId'] as String? ?? '';
-      final storedSessionId = stored['sessionId'] as String? ?? '';
-
-      if (storedUserId != localDeviceId ||
-          storedLocalDeviceId != localDeviceId ||
-          storedSessionId != sessionId) {
-        return null;
+      final storageKey = entry['key'];
+      if (storageKey == null) continue;
+      final raw = await _storage.read(storageKey);
+      if (raw == null) continue;
+      try {
+        final stored = jsonDecode(raw) as Map<String, dynamic>;
+        if (stored['version'] != _sessionStateEnvelopeVersion ||
+            stored['userId'] != localDeviceId ||
+            stored['localDeviceId'] != localDeviceId ||
+            stored['sessionId'] != sessionId) {
+          continue;
+        }
+        final stateBase64 = stored['state'] as String?;
+        final remoteDeviceId = stored['remoteDeviceId'] as String? ?? '';
+        if (stateBase64 == null || stateBase64.isEmpty) continue;
+        return SessionLookupResult(
+          stateBase64: stateBase64,
+          remoteDeviceId: remoteDeviceId,
+        );
+      } catch (_) {
+        continue;
       }
-
-      final stateBase64 = stored['state'] as String?;
-      final remoteDeviceId = stored['remoteDeviceId'] as String? ?? '';
-
-      if (stateBase64 == null || stateBase64.isEmpty) {
-        return null;
-      }
-
-      return SessionLookupResult(
-        stateBase64: stateBase64,
-        remoteDeviceId: remoteDeviceId,
-      );
-    } catch (_) {
-      return null;
     }
+    return null;
   }
 
   // -------------------------------------------------------------------------
@@ -182,19 +203,26 @@ class DesktopSessionStore implements E2eeSessionStore {
 
   @override
   Future<void> deleteSession(String sessionId) async {
-    await _storage.delete(key: '$_kPrefix$sessionId');
+    final index = await _readIndex();
+    final toDelete = index
+        .where((entry) => entry['sessionId'] == sessionId)
+        .toList();
+    for (final entry in toDelete) {
+      final storageKey = entry['key'];
+      if (storageKey != null) await _storage.delete(storageKey);
+    }
+    index.removeWhere((entry) => entry['sessionId'] == sessionId);
+    await _writeIndex(index);
   }
 
   @override
   Future<void> clearAll() async {
-    // Delete only our own keys to avoid wiping
-    // unrelated secure storage entries.
-    final allData = await _storage.readAll();
-    final keysToRemove =
-        allData.keys.where((key) => key.startsWith(_kPrefix)).toList();
-    for (final key in keysToRemove) {
-      await _storage.delete(key: key);
+    final index = await _readIndex();
+    for (final entry in index) {
+      final storageKey = entry['key'];
+      if (storageKey != null) await _storage.delete(storageKey);
     }
+    await _storage.delete(_scopedKey(_indexKey));
   }
 
   @override
@@ -211,5 +239,38 @@ class DesktopSessionStore implements E2eeSessionStore {
     final bytes = utf8.encode(input);
     final digest = sha256.convert(bytes);
     return digest.toString().substring(0, 16);
+  }
+
+  String _sessionStorageKey(
+    String sessionId,
+    String localDeviceId,
+    String remoteDeviceId,
+  ) {
+    final fingerprint = sha256
+        .convert(utf8.encode('$sessionId\u0000$localDeviceId\u0000$remoteDeviceId'))
+        .toString();
+    return _scopedKey('$_kPrefix$fingerprint');
+  }
+
+  String _scopedKey(String key) => 'e2ee:account:$_namespace:$key';
+
+  Future<List<Map<String, String>>> _readIndex() async {
+    final raw = await _storage.read(_scopedKey(_indexKey));
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<Object?, Object?>>()
+          .map((entry) => entry.map(
+                (key, value) => MapEntry(key.toString(), value.toString()),
+              ))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _writeIndex(List<Map<String, String>> index) async {
+    await _storage.write(_scopedKey(_indexKey), jsonEncode(index));
   }
 }

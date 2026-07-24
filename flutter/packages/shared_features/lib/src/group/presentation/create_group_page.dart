@@ -96,26 +96,33 @@ class _CreateGroupPageState extends ConsumerState<CreateGroupPage> {
       appBar: AppBar(
         title: Text(loc.groupCreateTitle),
         actions: [
-          GradientTextButton(
-            onPressed: groupState.isLoading ? null : _createGroup,
-            child: groupState.isLoading
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Text(loc.groupCreateButton),
+          Semantics(
+            identifier: 'im.groups.create.submit',
+            button: true,
+            child: GradientTextButton(
+              onPressed: groupState.isLoading ? null : _createGroup,
+              child: groupState.isLoading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(loc.groupCreateButton),
+            ),
           ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(ImTokens.space4),
         children: [
-          TextField(
-            controller: _nameController,
-            decoration: InputDecoration(
-              labelText: loc.groupNameLabel,
-              border: const OutlineInputBorder(),
+          Semantics(
+            identifier: 'im.groups.create.name',
+            child: TextField(
+              controller: _nameController,
+              decoration: InputDecoration(
+                labelText: loc.groupNameLabel,
+                border: const OutlineInputBorder(),
+              ),
             ),
           ),
           const SizedBox(height: ImTokens.space4),
@@ -139,8 +146,10 @@ class _CreateGroupPageState extends ConsumerState<CreateGroupPage> {
           Text(loc.groupSelectMembers,
               style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: ImTokens.space2),
-          ...contactsState.friends.map((friend) => CheckboxListTile(
-                value: _selectedMemberIds.contains(friend.friendId),
+          ...contactsState.friends.map((friend) => Semantics(
+                identifier: 'im.groups.create.member',
+                child: CheckboxListTile(
+                  value: _selectedMemberIds.contains(friend.friendId),
                 onChanged: (checked) {
                   setState(() {
                     if (checked == true) {
@@ -162,6 +171,7 @@ class _CreateGroupPageState extends ConsumerState<CreateGroupPage> {
                               : '?',
                         )
                       : null,
+                  ),
                 ),
               )),
         ],

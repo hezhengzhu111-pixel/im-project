@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:im_core/core.dart';
 import '../core/logging/app_logger.dart';
 
+const _clientTraceId = String.fromEnvironment('CLIENT_TRACE_ID');
+
 /// Paths whose request/response bodies must never be logged.
 const _sensitivePaths = <String>{
   UserEndpoints.login,
@@ -77,6 +79,9 @@ class WebHttpClient implements HttpClientPort {
           receiveTimeout: const Duration(seconds: 30),
           sendTimeout: const Duration(seconds: 30),
           extra: const {'withCredentials': true},
+          headers: _clientTraceId.isEmpty
+              ? null
+              : const {'x-trace-id': _clientTraceId},
         )) {
     if (adapter != null) {
       _dio.httpClientAdapter = adapter;

@@ -2240,6 +2240,12 @@ abstract class AppLocalizations {
   /// **'Message recalled'**
   String get chatRecalled;
 
+  /// No description provided for @chatRecallAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Recall'**
+  String get chatRecallAction;
+
   /// No description provided for @errorE2eeNotReady.
   ///
   /// In en, this message translates to:
@@ -3157,6 +3163,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show online status'**
   String get securityOnlineStatus;
+
+  /// No description provided for @securityE2eeRecovery.
+  String get securityE2eeRecovery;
+
+  /// No description provided for @securityE2eeRecoveryDesc.
+  String get securityE2eeRecoveryDesc;
+
+  /// No description provided for @securityE2eeBackup.
+  String get securityE2eeBackup;
+
+  /// No description provided for @securityE2eeBackupDesc.
+  String get securityE2eeBackupDesc;
+
+  /// No description provided for @securityE2eeRestore.
+  String get securityE2eeRestore;
+
+  /// No description provided for @securityE2eeRestoreDesc.
+  String get securityE2eeRestoreDesc;
+
+  /// No description provided for @securityE2eeDevices.
+  String get securityE2eeDevices;
+
+  /// No description provided for @securityE2eeDevicesDesc.
+  String get securityE2eeDevicesDesc;
+
+  /// No description provided for @securityE2eePassphrase.
+  String get securityE2eePassphrase;
+
+  /// No description provided for @securityE2eePassphraseConfirm.
+  String get securityE2eePassphraseConfirm;
+
+  /// No description provided for @securityE2eePassphraseMismatch.
+  String get securityE2eePassphraseMismatch;
+
+  /// No description provided for @securityE2eeBackupWarning.
+  String get securityE2eeBackupWarning;
+
+  /// No description provided for @securityE2eeRestoreWarning.
+  String get securityE2eeRestoreWarning;
+
+  /// No description provided for @securityE2eeBackupSuccess.
+  String get securityE2eeBackupSuccess;
+
+  /// No description provided for @securityE2eeRestoreSuccess.
+  String get securityE2eeRestoreSuccess;
+
+  /// No description provided for @securityE2eeOperationFailed.
+  String get securityE2eeOperationFailed;
+
+  /// No description provided for @securityE2eeCurrentDevice.
+  String get securityE2eeCurrentDevice;
+
+  /// No description provided for @securityE2eeRevoke.
+  String get securityE2eeRevoke;
+
+  /// No description provided for @securityE2eeRevokeTitle.
+  String get securityE2eeRevokeTitle;
+
+  /// No description provided for @securityE2eeRevokeMessage.
+  String get securityE2eeRevokeMessage;
+
+  /// No description provided for @securityE2eeRevokeSuccess.
+  String get securityE2eeRevokeSuccess;
+
+  /// No description provided for @securityE2eeNoDevices.
+  String get securityE2eeNoDevices;
 
   /// No description provided for @aiAssistant.
   ///

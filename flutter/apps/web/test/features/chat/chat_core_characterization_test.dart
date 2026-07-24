@@ -839,7 +839,7 @@ void main() {
 // Test helper functions that mirror the production logic
 // =============================================================================
 
-/// Mirrors ChatNotifierWithOutbox._privateSessionKey
+/// Mirrors the shared ChatNotifier private-session key rule.
 String _privateSessionKey(String currentUserId, String targetId) {
   if (currentUserId.isEmpty || targetId.isEmpty) return targetId;
   return _compareIds(currentUserId, targetId) <= 0
@@ -847,7 +847,7 @@ String _privateSessionKey(String currentUserId, String targetId) {
       : '${targetId}_$currentUserId';
 }
 
-/// Mirrors ChatNotifierWithOutbox._groupSessionKey
+/// Mirrors the shared ChatNotifier group-session key rule.
 String _groupSessionKey(String groupId) {
   if (groupId.startsWith('group_')) {
     return groupId; // Already has prefix
@@ -858,7 +858,7 @@ String _groupSessionKey(String groupId) {
   return groupId.isEmpty ? groupId : 'group_$groupId';
 }
 
-/// Mirrors ChatNotifierWithOutbox._e2eeSessionIdForPrivateTarget
+/// Mirrors the shared ChatNotifier E2EE private-session rule.
 String _e2eeSessionIdForPrivate(String currentUserId, String targetId) {
   if (currentUserId.isEmpty || targetId.isEmpty) {
     return targetId;
@@ -868,7 +868,7 @@ String _e2eeSessionIdForPrivate(String currentUserId, String targetId) {
       : 'p_${targetId}_$currentUserId';
 }
 
-/// Mirrors ChatNotifierWithOutbox._normalizeIncomingSessionKey
+/// Mirrors the shared ChatNotifier incoming-session normalization rule.
 String _normalizeIncomingSessionKey(
   String sessionKey,
   List<ChatSession> sessions, {
@@ -947,7 +947,7 @@ String _groupIdFromSessionKey(String sessionKey) {
   return sessionKey;
 }
 
-/// Mirrors ChatNotifierWithOutbox._negotiationLookupKeys
+/// Mirrors the shared ChatNotifier negotiation lookup rule.
 Set<String> _negotiationLookupKeys(
   String sessionId,
   List<ChatSession> sessions, {

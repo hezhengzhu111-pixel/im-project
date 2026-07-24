@@ -5,13 +5,23 @@ import 'package:im_l10n/im_l10n.dart';
 import 'package:im_shared_features/chat.dart';
 
 void main() {
-  Widget buildBubble(Message message, {bool isMe = true, VoidCallback? onRetry}) {
+  Widget buildBubble(
+    Message message, {
+    bool isMe = true,
+    VoidCallback? onRetry,
+    Future<void> Function()? onRecall,
+  }) {
     return MaterialApp(
       locale: const Locale('en'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
-        body: MessageBubble(message: message, isMe: isMe, onRetry: onRetry),
+        body: MessageBubble(
+          message: message,
+          isMe: isMe,
+          onRetry: onRetry,
+          onRecall: onRecall,
+        ),
       ),
     );
   }
@@ -112,6 +122,28 @@ void main() {
       await tester.pumpWidget(buildBubble(message));
       expect(find.byIcon(Icons.access_time), findsOneWidget);
     });
+
+    testWidgets('own sent message exposes recall action', (tester) async {
+      const message = Message(
+        id: 'm7',
+        messageId: 'server-m7',
+        senderId: 'u1',
+        isGroupChat: false,
+        messageType: 'TEXT',
+        content: 'Hello',
+        sendTime: '2026-01-01T00:00:00Z',
+        status: 'SENT',
+      );
+      var recalled = false;
+
+      await tester.pumpWidget(
+        buildBubble(message, onRecall: () async => recalled = true),
+      );
+      await tester.tap(find.text('Recall'));
+      await tester.pump();
+
+      expect(recalled, isTrue);
+    });
   });
 
   group('MessageBubble RECALLED status', () {
@@ -130,6 +162,14 @@ void main() {
 
       // Should show recalled placeholder text.
       expect(find.text('Message recalled'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.identifier == 'im.chat.message.recalled',
+        ),
+        findsOneWidget,
+      );
       // Should NOT show original content.
       expect(find.text('Original content that should not be visible'), findsNothing);
       // Should show info icon.

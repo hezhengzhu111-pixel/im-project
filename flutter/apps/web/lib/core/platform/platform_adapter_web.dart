@@ -1,10 +1,8 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:html' as html;
-import 'package:idb_shim/idb_browser.dart' as idb;
 
 import 'platform_adapter.dart';
-import '../../../features/e2ee/data/e2ee_indexed_db.dart';
 
 class WebPlatformAdapter implements PlatformAdapter {
   @override
@@ -36,21 +34,9 @@ class WebPlatformAdapter implements PlatformAdapter {
       }
     } catch (_) {}
 
-    // 清除 IndexedDB 中的 E2EE 会话缓存（保留 identity 和 meta）
-    try {
-      final db = await idb.idbFactoryBrowser.open(
-        e2eeDbName,
-        version: e2eeDbVersion,
-      );
-      final txn = db.transactionList(
-        ['sessions', 'sender_keys'],
-        idb.idbModeReadWrite,
-      );
-      await txn.objectStore('sessions').clear();
-      await txn.objectStore('sender_keys').clear();
-      await txn.completed;
-      db.close();
-    } catch (_) {}
+    // Account-scoped E2EE vaults are intentionally retained on logout so a
+    // later login can recover encrypted history. They are isolated by the
+    // authenticated account and never claim the legacy global database.
   }
 
   @override

@@ -1,34 +1,37 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:idb_shim/idb_browser.dart' as idb;
+import 'package:im_core/core.dart';
 import 'package:im_shared_features/e2ee.dart' as shared;
-import 'package:im_web/features/e2ee/data/e2ee_indexed_db.dart';
 
 typedef SessionLookupResult = shared.SessionLookupResult;
 
-/// Stores E2EE ratchet session states in IndexedDB.
-/// Database: "e2ee_keys", version 3
-/// Object store: "sessions" — keyed by sessionId, value is v3 envelope object
+/// Account-scoped encrypted Web storage for ratchet session state.
 ///
-/// Matches Vue implementation with v3 envelope structure and context validation.
+/// Values and the per-account index are written through
+/// [SecureStoragePort], which uses Web Crypto in production HTTPS contexts.
+/// The unowned legacy global IndexedDB database is not auto-migrated.
 class E2eeSessionStore implements shared.E2eeSessionStore {
-  E2eeSessionStore();
+  E2eeSessionStore({
+    required String accountId,
+    required SecureStoragePort storage,
+  })  : _storage = storage,
+        _namespace = _accountNamespace(accountId);
 
-  static const _storeName = 'sessions';
+  final SecureStoragePort _storage;
+  final String _namespace;
+
   static const _sessionStateEnvelopeVersion = 3;
   static const _sessionStateAlgorithm = 'rust-x25519-x3dh-dr-v1';
 
-  idb.Database? _db;
+  String get _indexKey => '$_namespace:session_index';
 
+  @override
   Future<void> init() async {
-    _db = await openE2eeDatabase();
+    await _readIndex();
   }
 
-  // ---------------------------------------------------------------------------
-  // Save session (v3 envelope)
-  // ---------------------------------------------------------------------------
-
+  @override
   Future<void> saveSession({
     required String sessionId,
     required String stateBase64,
@@ -37,192 +40,198 @@ class E2eeSessionStore implements shared.E2eeSessionStore {
     required String remoteDeviceId,
     String direction = 'outbound',
   }) async {
-    if (sessionId.isEmpty) throw Exception('E2EE session requires sessionId');
-    if (localDeviceId.isEmpty)
-      throw Exception('E2EE session requires localDeviceId');
-    if (remoteDeviceId.isEmpty)
-      throw Exception('E2EE session requires remoteDeviceId');
-
-    final resolvedRemoteUserId =
-        remoteUserId.isNotEmpty ? remoteUserId : remoteDeviceId;
-    if (resolvedRemoteUserId.isEmpty)
-      throw Exception('E2EE session requires remoteUserId');
-
+    if (sessionId.isEmpty ||
+        stateBase64.isEmpty ||
+        localDeviceId.isEmpty ||
+        remoteUserId.isEmpty ||
+        remoteDeviceId.isEmpty) {
+      throw const FormatException('E2EE session context is incomplete');
+    }
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final remoteUserIdHash = _fingerprint(resolvedRemoteUserId);
-
-    final envelope = {
+    final storageKey = _sessionKey(
+      sessionId,
+      localDeviceId,
+      remoteDeviceId,
+    );
+    final envelope = <String, dynamic>{
       'version': _sessionStateEnvelopeVersion,
       'algorithm': _sessionStateAlgorithm,
-      'userId': localDeviceId,
       'localDeviceId': localDeviceId,
       'sessionId': sessionId,
-      'remoteUserIdHash': remoteUserIdHash,
+      'remoteUserIdHash': _fingerprint(remoteUserId),
       'remoteDeviceId': remoteDeviceId,
       'createdAt': timestamp,
       'updatedAt': timestamp,
       'state': stateBase64,
       'direction': direction,
     };
-
-    final db = _db!;
-    final txn = db.transaction(_storeName, idb.idbModeReadWrite);
-    final store = txn.objectStore(_storeName);
-    await store.put(
-      envelope,
-      _sessionStorageKey(sessionId, localDeviceId, remoteDeviceId),
-    );
-    await txn.completed;
+    await _storage.write(storageKey, jsonEncode(envelope));
+    final index = await _readIndex();
+    if (index.add(storageKey)) {
+      await _writeIndex(index);
+    }
   }
 
-  // ---------------------------------------------------------------------------
-  // Get session (with v3 envelope validation)
-  // ---------------------------------------------------------------------------
-
+  @override
   Future<String?> getSession({
     required String sessionId,
     required String localDeviceId,
     required String remoteUserId,
     required String remoteDeviceId,
   }) async {
-    final db = _db!;
-    final txn = db.transaction(_storeName, idb.idbModeReadOnly);
-    final store = txn.objectStore(_storeName);
-    final result = await store.getObject(
-          _sessionStorageKey(sessionId, localDeviceId, remoteDeviceId),
-        ) ??
-        await store.getObject(sessionId);
-    await txn.completed;
-
-    if (result == null) return null;
-
-    try {
-      final stored = result as Map<String, dynamic>;
-
-      // Validate v3 envelope
-      if (stored['version'] != _sessionStateEnvelopeVersion) return null;
-      if (stored['algorithm'] != _sessionStateAlgorithm) return null;
-
-      // Validate context
-      final storedUserId = stored['userId'] as String? ?? '';
-      final storedLocalDeviceId = stored['localDeviceId'] as String? ?? '';
-      final storedSessionId = stored['sessionId'] as String? ?? '';
-      final storedRemoteDeviceId = stored['remoteDeviceId'] as String? ?? '';
-      final storedRemoteUserIdHash =
-          stored['remoteUserIdHash'] as String? ?? '';
-
-      final resolvedRemoteUserId =
-          remoteUserId.isNotEmpty ? remoteUserId : remoteDeviceId;
-
-      if (storedUserId != localDeviceId) return null;
-      if (storedLocalDeviceId != localDeviceId) return null;
-      if (storedSessionId != sessionId) return null;
-      if (storedRemoteDeviceId != remoteDeviceId) return null;
-
-      final expectedHash = _fingerprint(resolvedRemoteUserId);
-      if (storedRemoteUserIdHash != expectedHash) return null;
-
-      return stored['state'] as String?;
-    } catch (_) {
+    final raw = await _storage.read(
+      _sessionKey(sessionId, localDeviceId, remoteDeviceId),
+    );
+    if (raw == null) return null;
+    final envelope = _decodeEnvelope(raw);
+    if (!_matches(
+      envelope,
+      sessionId: sessionId,
+      localDeviceId: localDeviceId,
+      remoteUserId: remoteUserId,
+      remoteDeviceId: remoteDeviceId,
+    )) {
       return null;
     }
+    final state = envelope['state'];
+    return state is String && state.isNotEmpty ? state : null;
   }
 
-  // ---------------------------------------------------------------------------
-  // Find session by local device (fallback)
-  // ---------------------------------------------------------------------------
-
-  Future<shared.SessionLookupResult?> findSessionByLocalDevice({
+  @override
+  Future<SessionLookupResult?> findSessionByLocalDevice({
     required String sessionId,
     required String localDeviceId,
   }) async {
-    final db = _db!;
-    final txn = db.transaction(_storeName, idb.idbModeReadOnly);
-    final store = txn.objectStore(_storeName);
-    Object? result;
-    await store.openCursor(autoAdvance: true).forEach((cursor) {
-      final value = cursor.value;
-      if (value is! Map) return;
-      if (value['sessionId'] != sessionId) return;
-      if (value['localDeviceId'] != localDeviceId) return;
-      result ??= value;
-    });
-    await txn.completed;
-
-    if (result == null) return null;
-
-    try {
-      final stored = result as Map<String, dynamic>;
-      if (stored['version'] != _sessionStateEnvelopeVersion) return null;
-
-      final storedUserId = stored['userId'] as String? ?? '';
-      final storedLocalDeviceId = stored['localDeviceId'] as String? ?? '';
-      final storedSessionId = stored['sessionId'] as String? ?? '';
-
-      if (storedUserId != localDeviceId ||
-          storedLocalDeviceId != localDeviceId ||
-          storedSessionId != sessionId) {
-        return null;
+    final index = await _readIndex();
+    for (final storageKey in index) {
+      final raw = await _storage.read(storageKey);
+      if (raw == null) continue;
+      final envelope = _decodeEnvelope(raw);
+      if (envelope['version'] != _sessionStateEnvelopeVersion ||
+          envelope['algorithm'] != _sessionStateAlgorithm ||
+          envelope['sessionId'] != sessionId ||
+          envelope['localDeviceId'] != localDeviceId) {
+        continue;
       }
-
-      final stateBase64 = stored['state'] as String?;
-      final remoteDeviceId = stored['remoteDeviceId'] as String? ?? '';
-
-      if (stateBase64 == null || stateBase64.isEmpty) return null;
-
-      return shared.SessionLookupResult(
-        stateBase64: stateBase64,
-        remoteDeviceId: remoteDeviceId,
-      );
-    } catch (_) {
-      return null;
+      final state = envelope['state'];
+      final remoteDeviceId = envelope['remoteDeviceId'];
+      if (state is String &&
+          state.isNotEmpty &&
+          remoteDeviceId is String &&
+          remoteDeviceId.isNotEmpty) {
+        return SessionLookupResult(
+          stateBase64: state,
+          remoteDeviceId: remoteDeviceId,
+        );
+      }
     }
+    return null;
   }
 
-  // ---------------------------------------------------------------------------
-  // Delete / Clear
-  // ---------------------------------------------------------------------------
-
+  @override
   Future<void> deleteSession(String sessionId) async {
-    final db = _db!;
-    final txn = db.transaction(_storeName, idb.idbModeReadWrite);
-    final store = txn.objectStore(_storeName);
-    await store.delete(sessionId);
-    final keysToDelete = <Object>[];
-    await store.openCursor(autoAdvance: true).forEach((cursor) {
-      final value = cursor.value;
-      if (value is! Map || value['sessionId'] != sessionId) return;
-      keysToDelete.add(cursor.key);
-    });
-    for (final key in keysToDelete) {
-      await store.delete(key);
+    final index = await _readIndex();
+    final remaining = <String>{};
+    for (final storageKey in index) {
+      final raw = await _storage.read(storageKey);
+      if (raw == null) continue;
+      final envelope = _decodeEnvelope(raw);
+      if (envelope['sessionId'] == sessionId) {
+        await _storage.delete(storageKey);
+      } else {
+        remaining.add(storageKey);
+      }
     }
-    await txn.completed;
+    await _writeIndex(remaining);
   }
 
+  @override
   Future<void> clearAll() async {
-    final db = _db!;
-    final txn = db.transaction(_storeName, idb.idbModeReadWrite);
-    final store = txn.objectStore(_storeName);
-    await store.clear();
-    await txn.completed;
+    final index = await _readIndex();
+    for (final storageKey in index) {
+      await _storage.delete(storageKey);
+    }
+    await _storage.delete(_indexKey);
   }
 
-  void dispose() {
-    _db?.close();
+  @override
+  void dispose() {}
+
+  Future<Set<String>> _readIndex() async {
+    final raw = await _storage.read(_indexKey);
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        throw const FormatException('Invalid E2EE session index');
+      }
+      final keys = decoded.whereType<String>().toSet();
+      if (keys.length != decoded.length ||
+          keys.any((key) => !key.startsWith('$_namespace:session:'))) {
+        throw const FormatException('Invalid E2EE session index');
+      }
+      return keys;
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Invalid E2EE session index');
+    }
   }
 
-  static String _fingerprint(String input) {
-    final bytes = utf8.encode(input);
-    final digest = sha256.convert(bytes);
-    return digest.toString().substring(0, 16);
+  Future<void> _writeIndex(Set<String> index) {
+    final ordered = index.toList()..sort();
+    return _storage.write(_indexKey, jsonEncode(ordered));
   }
 
-  static String _sessionStorageKey(
+  Map<String, dynamic> _decodeEnvelope(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        throw const FormatException('Invalid E2EE session envelope');
+      }
+      return decoded.map((key, value) => MapEntry('$key', value));
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Invalid E2EE session envelope');
+    }
+  }
+
+  static bool _matches(
+    Map<String, dynamic> envelope, {
+    required String sessionId,
+    required String localDeviceId,
+    required String remoteUserId,
+    required String remoteDeviceId,
+  }) {
+    return envelope['version'] == _sessionStateEnvelopeVersion &&
+        envelope['algorithm'] == _sessionStateAlgorithm &&
+        envelope['sessionId'] == sessionId &&
+        envelope['localDeviceId'] == localDeviceId &&
+        envelope['remoteDeviceId'] == remoteDeviceId &&
+        envelope['remoteUserIdHash'] == _fingerprint(remoteUserId);
+  }
+
+  String _sessionKey(
     String sessionId,
     String localDeviceId,
     String remoteDeviceId,
   ) {
-    return '$sessionId::$localDeviceId::$remoteDeviceId';
+    final digest = sha256.convert(
+      utf8.encode('$sessionId\u0000$localDeviceId\u0000$remoteDeviceId'),
+    );
+    return '$_namespace:session:$digest';
+  }
+
+  static String _fingerprint(String value) {
+    return sha256.convert(utf8.encode(value)).toString();
+  }
+
+  static String _accountNamespace(String accountId) {
+    final normalized = accountId.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+    return 'im:e2ee:web:${sha256.convert(utf8.encode(normalized))}';
   }
 }

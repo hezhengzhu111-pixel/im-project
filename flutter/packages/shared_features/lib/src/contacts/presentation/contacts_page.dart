@@ -141,10 +141,14 @@ class _ContactsPageState extends ConsumerState<ContactsPage>
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.person_add_outlined),
-                tooltip: loc.contactsAddFriend,
-                onPressed: () => context.go('/contacts/add'),
+              Semantics(
+                identifier: 'im.contacts.add.open',
+                button: true,
+                child: IconButton(
+                  icon: const Icon(Icons.person_add_outlined),
+                  tooltip: loc.contactsAddFriend,
+                  onPressed: () => context.go('/contacts/add'),
+                ),
               ),
             ],
           ),
@@ -500,9 +504,12 @@ class _FriendTile extends StatelessWidget {
         ? friend.remark!.trim()
         : (friend.nickname ?? friend.username);
 
-    return Material(
-      color: isSelected ? ImTokens.wechatSelectedBg : Colors.transparent,
-      child: InkWell(
+    return Semantics(
+      identifier: 'im.contacts.friend',
+      button: true,
+      child: Material(
+        color: isSelected ? ImTokens.wechatSelectedBg : Colors.transparent,
+        child: InkWell(
         onTap: onTap,
         hoverColor: ImTokens.wechatHoverBg,
         child: Container(
@@ -558,6 +565,7 @@ class _FriendTile extends StatelessWidget {
               ),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -721,10 +729,14 @@ class _ContactDetailPanel extends StatelessWidget {
             const SizedBox(height: 24),
             LayoutBuilder(
               builder: (context, constraints) {
-                final messageButton = PrimarySolidButton(
-                  label: loc.contactsSendMessage,
-                  icon: Icons.chat_bubble_outline,
-                  onPressed: onMessage,
+                final messageButton = Semantics(
+                  identifier: 'im.contacts.message',
+                  button: true,
+                  child: PrimarySolidButton(
+                    label: loc.contactsSendMessage,
+                    icon: Icons.chat_bubble_outline,
+                    onPressed: onMessage,
+                  ),
                 );
                 final videoButton = OutlinedButton.icon(
                   onPressed: null,

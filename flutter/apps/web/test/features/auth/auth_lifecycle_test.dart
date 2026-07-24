@@ -27,6 +27,7 @@ void main() {
     late FakeAuthRepository mockRepo;
     late FakeWsClientPort mockWsClient;
     late FakeHttpClientPort mockHttpClient;
+    late FakeSecureStoragePort secureStorage;
     late _RecordingAnalyticsPort analytics;
     late AuthNotifier notifier;
 
@@ -34,12 +35,15 @@ void main() {
       mockRepo = FakeAuthRepository();
       mockWsClient = FakeWsClientPort();
       mockHttpClient = FakeHttpClientPort();
+      secureStorage = FakeSecureStoragePort();
       analytics = _RecordingAnalyticsPort();
       notifier = AuthNotifier(
         mockRepo,
         mockWsClient,
         mockHttpClient,
         analytics,
+        null,
+        secureStorage,
       );
     });
 
@@ -93,15 +97,22 @@ void main() {
       mockRepo.loginResponse = const UserAuthResponse(
         success: true,
         user: user,
+        token: 'access-token',
+        refreshToken: 'refresh-token',
       );
       await notifier.login('dave', 'secret');
       expect(notifier.state.isAuthenticated, isTrue);
+      expect(await secureStorage.containsKey('access_token'), isTrue);
+      expect(await secureStorage.containsKey('refresh_token'), isTrue);
 
-      notifier.invalidateSession();
+      await notifier.invalidateSession();
 
       expect(notifier.state.isAuthenticated, isFalse);
       expect(analytics.lastUserId, isNull);
-      expect(mockWsClient.lastConnectedUrl, isNull);
+      expect(mockWsClient.isConnected, isFalse);
+      expect(mockHttpClient.authToken, isNull);
+      expect(await secureStorage.containsKey('access_token'), isFalse);
+      expect(await secureStorage.containsKey('refresh_token'), isFalse);
     });
   });
 }

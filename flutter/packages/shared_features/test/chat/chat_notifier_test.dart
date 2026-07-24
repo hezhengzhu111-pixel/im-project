@@ -371,7 +371,7 @@ void main() {
     late E2eeMetaStore metaStore;
     late ChatNotifier notifier;
     late List<String> capturedSessionIds;
-    final sessionId = 'p_u1_u2';
+    const sessionId = 'p_u1_u2';
 
     setUp(() {
       ws = _FakeWsClient();
@@ -424,6 +424,24 @@ void main() {
       final status = await metaStore.getSessionStatus(sessionId);
       expect(status, 'plaintext');
       expect(capturedSessionIds, contains(sessionId));
+    });
+
+    test('pending negotiation lookup returns the matching session event', () {
+      const event = E2eeNegotiationEvent(
+        sessionId: sessionId,
+        action: E2eeNegotiationAction.request,
+        requesterId: 'u2',
+      );
+      notifier.state = notifier.state.copyWith(
+        pendingNegotiations: const {sessionId: event},
+      );
+
+      expect(notifier.pendingNegotiationForSession(sessionId), same(event));
+    });
+
+    test('accept negotiation fails closed when no request is pending',
+        () async {
+      expect(await notifier.acceptPendingNegotiation('missing'), isFalse);
     });
   });
 
@@ -508,6 +526,120 @@ void main() {
       await notifier.markRead(sessionKey);
 
       expect(called, isFalse);
+    });
+
+    test('loadSessions replaces state from the conversations endpoint',
+        () async {
+      http.onGet = <T>(
+        String path, {
+        Map<String, dynamic>? queryParameters,
+        required T Function(Map<String, dynamic>) fromJson,
+      }) async {
+        expect(path, MessageEndpoints.conversations);
+        return ApiResponse<T>(
+          code: 200,
+          message: 'ok',
+          data: fromJson({
+            'items': [
+              {
+                'id': 'conversation-1',
+                'type': 'private',
+                'targetId': 'u2',
+                'targetName': 'User Two',
+              },
+            ],
+          }),
+        );
+      };
+
+      await notifier.loadSessions();
+
+      expect(notifier.state.isLoading, isFalse);
+      expect(notifier.state.sessions, hasLength(1));
+      expect(notifier.state.sessions.single.targetId, 'u2');
+    });
+
+    test('loadMessages stores private history under the normalized session',
+        () async {
+      http.onGet = <T>(
+        String path, {
+        Map<String, dynamic>? queryParameters,
+        required T Function(Map<String, dynamic>) fromJson,
+      }) async {
+        expect(path, MessageEndpoints.privateHistory('u2'));
+        expect(queryParameters, {'page': 2, 'size': 10});
+        return ApiResponse<T>(
+          code: 200,
+          message: 'ok',
+          data: fromJson({
+            'items': [_sampleMessageJson('history-1')],
+          }),
+        );
+      };
+
+      await notifier.loadMessages('u2', page: 2, size: 10);
+
+      expect(notifier.state.messages['u1_u2']!.single.id, 'history-1');
+      expect(notifier.state.isLoading, isFalse);
+    });
+
+    test('initiate encryption fails closed when E2EE is not configured',
+        () async {
+      expect(await notifier.initiateEncryptionForSession('u1_u2'), isFalse);
+    });
+
+    test('deep link target resolves to the production private session key',
+        () async {
+      notifier.state = notifier.state.copyWith(
+        sessions: const [
+          ChatSession(
+            id: 'u1_u2',
+            type: 'private',
+            targetId: 'u2',
+            targetName: 'User Two',
+            unreadCount: 2,
+            conversationId: 'conv-private',
+          ),
+        ],
+      );
+      http.onPost = <T>(
+        String path, {
+        dynamic body,
+        required T Function(Map<String, dynamic>) fromJson,
+      }) async => ApiResponse<T>(code: 200, message: 'ok', data: fromJson({}));
+
+      notifier.setActiveSession('u2');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(notifier.state.activeSessionId, 'u1_u2');
+      expect(notifier.state.sessions.single.unreadCount, 0);
+    });
+
+    test('deep link target resolves to the production group session key',
+        () async {
+      notifier.state = notifier.state.copyWith(
+        sessions: const [
+          ChatSession(
+            id: 'group_team-7',
+            type: 'group',
+            targetId: 'team-7',
+            targetName: 'Team Seven',
+            unreadCount: 4,
+            conversationId: 'conv-group',
+          ),
+        ],
+      );
+      http.onPost = <T>(
+        String path, {
+        dynamic body,
+        required T Function(Map<String, dynamic>) fromJson,
+      }) async => ApiResponse<T>(code: 200, message: 'ok', data: fromJson({}));
+
+      notifier.setActiveSession('team-7');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(notifier.state.activeSessionId, 'group_team-7');
+      expect(notifier.state.sessions.single.unreadCount, 0);
     });
   });
 }

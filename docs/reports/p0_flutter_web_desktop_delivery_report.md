@@ -1,5 +1,11 @@
 # P0 Flutter Web / Desktop 交付验收报告
 
+> **历史报告，已废止。** 本文基于旧 SHA `97c82436`，其中 API 级跨客户端脚本和
+> 直接工具链构建不能证明真实 Web/Windows UI、production-signed 安装包或四设备
+> E2EE，末尾的 “P1 放行：YES” 不再有效。当前权威状态见
+> `docs/reports/web_desktop_commercial_baseline.md`；在商业 UI required check 真实
+> 通过前，结论始终为 NO-GO。
+
 ## 验收范围
 
 - Flutter Web 端 E2EE 私聊收发、离线重试、历史记录恢复
@@ -98,4 +104,4 @@ P0 → P1 放行前 CI 收口补丁已修复 GitHub Actions `Check lifecycle pre
 
 P0 Flutter Web / Desktop 交付验收通过，所有强制门禁与端到端用例均满足，CI lifecycle 问题已收口。允许进入 P1。
 
-**P1 放行：YES**
+**P1 放行：NO（本历史结论已被新的真实 UI/签名验收标准取代）**

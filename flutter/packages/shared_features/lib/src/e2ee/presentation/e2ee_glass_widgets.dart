@@ -183,16 +183,24 @@ class _PendingRequestBanner extends StatelessWidget {
           const SizedBox(height: 14),
           Row(
             children: [
-              PrimarySolidButton(
-                label: '接受',
-                icon: Icons.check,
-                compact: true,
-                onPressed: onAccept,
+              Semantics(
+                identifier: 'im.chat.e2ee.accept',
+                button: true,
+                child: PrimarySolidButton(
+                  label: '接受',
+                  icon: Icons.check,
+                  compact: true,
+                  onPressed: onAccept,
+                ),
               ),
               const SizedBox(width: 10),
-              TextButton(
-                onPressed: onReject,
-                child: const Text('拒绝'),
+              Semantics(
+                identifier: 'im.chat.e2ee.reject',
+                button: true,
+                child: TextButton(
+                  onPressed: onReject,
+                  child: const Text('拒绝'),
+                ),
               ),
             ],
           ),

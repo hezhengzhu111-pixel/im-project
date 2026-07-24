@@ -109,6 +109,9 @@ Future<void> main() async {
       e2eeSessionStoreProvider.overrideWith((ref) {
         return ref.watch(webE2eeSessionStoreProvider);
       }),
+      e2eeMetaStoreProvider.overrideWith((ref) {
+        return ref.watch(webE2eeMetaStoreProvider);
+      }),
       // Shared feature packages read the im_core_flutter provider set.
       core_flutter.filePickerPortProvider.overrideWithValue(filePicker),
       core_flutter.notificationPortProvider.overrideWithValue(notification),

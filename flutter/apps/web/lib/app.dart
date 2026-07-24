@@ -13,6 +13,7 @@ import 'core/theme/app_theme.dart';
 import 'core/web_meta/web_meta_defaults.dart';
 import 'core/web_meta/web_meta_service.dart';
 import 'features/auth/presentation/auth_provider.dart';
+import 'features/e2ee/data/e2ee_sent_message_cache_impl.dart';
 
 class App extends ConsumerStatefulWidget {
   const App({super.key});
@@ -55,8 +56,13 @@ class _AppState extends ConsumerState<App> {
         unawaited(_bootstrapRealtimeStateGuarded(next.user?.id));
       }
       if (prev?.isAuthenticated == true && !next.isAuthenticated) {
+        final previousAccountId = prev?.user?.id;
+        if (previousAccountId == null || previousAccountId.isEmpty) return;
         unawaited(
-          ref.read(e2eeSentMessageCacheProvider).clearAll().catchError(
+          SecureSentMessageCacheStorage(
+            accountId: previousAccountId,
+            storage: ref.read(secureStorageProvider),
+          ).clearAll().catchError(
             (Object e, StackTrace st) {
               AppLogger.instance.error(
                 'Failed to clear E2EE sent message cache on logout',
@@ -92,7 +98,9 @@ class _AppState extends ConsumerState<App> {
       if (httpClient is WebHttpClient) {
         httpClient.onAuthFailure = () {
           if (!mounted) return;
-          ref.read(authStateProvider.notifier).invalidateSession();
+          unawaited(
+            ref.read(authStateProvider.notifier).invalidateSession(),
+          );
         };
       }
 

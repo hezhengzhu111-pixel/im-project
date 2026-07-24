@@ -9,12 +9,14 @@ class ResponsiveNavDestination {
     required this.icon,
     this.selectedIcon,
     required this.label,
+    this.semanticIdentifier,
     this.route,
   });
 
   final IconData icon;
   final IconData? selectedIcon;
   final String label;
+  final String? semanticIdentifier;
   final String? route;
 }
 
@@ -97,8 +99,14 @@ class ResponsiveScaffold extends StatelessWidget {
             destinations: destinations
                 .map(
                   (d) => NavigationDestination(
-                    icon: Icon(d.icon),
-                    selectedIcon: Icon(d.selectedIcon ?? d.icon),
+                    icon: Semantics(
+                      identifier: d.semanticIdentifier,
+                      child: Icon(d.icon),
+                    ),
+                    selectedIcon: Semantics(
+                      identifier: d.semanticIdentifier,
+                      child: Icon(d.selectedIcon ?? d.icon),
+                    ),
                     label: d.label,
                   ),
                 )
@@ -153,6 +161,7 @@ class _DesktopNavRail extends StatelessWidget {
                     ? destinations[i].selectedIcon ?? destinations[i].icon
                     : destinations[i].icon,
                 tooltip: destinations[i].label,
+                semanticIdentifier: destinations[i].semanticIdentifier,
                 selected: i == selectedIndex,
                 onPressed: () => onDestinationSelected(i),
               ),
@@ -187,21 +196,26 @@ class _NavIcon extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.semanticIdentifier,
     this.selected = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
+  final String? semanticIdentifier;
   final bool selected;
 
   @override
   Widget build(BuildContext context) {
     final color = selected ? ImTokens.wechatGreen : const Color(0xFF9A9A9A);
-    return Tooltip(
-      message: tooltip,
-      preferBelow: true,
-      child: Material(
+    return Semantics(
+      identifier: semanticIdentifier,
+      button: true,
+      child: Tooltip(
+        message: tooltip,
+        preferBelow: true,
+        child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: onPressed,
@@ -228,6 +242,7 @@ class _NavIcon extends StatelessWidget {
               ],
             ),
           ),
+        ),
         ),
       ),
     );

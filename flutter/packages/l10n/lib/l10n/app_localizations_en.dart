@@ -1149,6 +1149,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatRecalled => 'Message recalled';
 
   @override
+  String get chatRecallAction => 'Recall';
+
+  @override
   String get errorE2eeNotReady =>
       'E2EE negotiation not complete, waiting for peer confirmation';
 
@@ -1659,6 +1662,82 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get securityOnlineStatus => 'Show online status';
+
+  @override
+  String get securityE2eeRecovery => 'Encrypted key recovery';
+
+  @override
+  String get securityE2eeRecoveryDesc =>
+      'Back up your identity, restore access, and revoke old devices';
+
+  @override
+  String get securityE2eeBackup => 'Create encrypted backup';
+
+  @override
+  String get securityE2eeBackupDesc =>
+      'Protect your E2EE identity with a separate recovery passphrase';
+
+  @override
+  String get securityE2eeRestore => 'Restore encrypted backup';
+
+  @override
+  String get securityE2eeRestoreDesc =>
+      'Move your identity to a new device and revoke the old device';
+
+  @override
+  String get securityE2eeDevices => 'Trusted E2EE devices';
+
+  @override
+  String get securityE2eeDevicesDesc =>
+      'Review and revoke devices that can receive encrypted messages';
+
+  @override
+  String get securityE2eePassphrase => 'Recovery passphrase';
+
+  @override
+  String get securityE2eePassphraseConfirm => 'Confirm recovery passphrase';
+
+  @override
+  String get securityE2eePassphraseMismatch =>
+      'Passphrases must match and contain at least 12 characters';
+
+  @override
+  String get securityE2eeBackupWarning =>
+      'This backup contains your long-term identity keys. One-time keys and message sessions are never backed up.';
+
+  @override
+  String get securityE2eeRestoreWarning =>
+      'Restoring creates a new device, revokes the old device, and clears local encrypted sessions. Historical encrypted messages may remain unavailable.';
+
+  @override
+  String get securityE2eeBackupSuccess => 'Encrypted key backup updated';
+
+  @override
+  String get securityE2eeRestoreSuccess =>
+      'Encrypted identity restored on a new device';
+
+  @override
+  String get securityE2eeOperationFailed =>
+      'The encrypted key operation failed. Check your passphrase and connection, then retry.';
+
+  @override
+  String get securityE2eeCurrentDevice => 'Current device';
+
+  @override
+  String get securityE2eeRevoke => 'Revoke';
+
+  @override
+  String get securityE2eeRevokeTitle => 'Revoke E2EE device?';
+
+  @override
+  String get securityE2eeRevokeMessage =>
+      'This device will stop receiving encrypted messages and affected sessions will rotate.';
+
+  @override
+  String get securityE2eeRevokeSuccess => 'E2EE device revoked';
+
+  @override
+  String get securityE2eeNoDevices => 'No active E2EE devices';
 
   @override
   String get aiAssistant => 'AI Assistant';

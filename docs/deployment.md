@@ -73,13 +73,18 @@ API 响应或任务日志。缺少生产凭据或当前 commit 的正式门禁�
 ## 客户端、备份与发布命令
 
 ```sh
-# 正式签名包（需 build/runtime/secrets 中的凭据）
+# 先在 build/runtime/env/<profile>.env 设置 IM_CLIENT_API_BASE_URL（HTTPS）、
+# IM_CLIENT_WS_BASE_URL（WSS）和 IM_CLIENT_ENDPOINT_ID。
+# 正式签名包还需 build/runtime/secrets 中的凭据。
 python scripts/imctl.py package android
-python scripts/imctl.py package desktop
+python scripts/imctl.py --profile prod package desktop
 
 # 测试证书验收；install-test 需要连接的 Android 设备，或在 build/runtime 内安装 Windows 客户端
 python scripts/imctl.py package android --test-signing --install-test
-python scripts/imctl.py package desktop --test-signing --install-test
+python scripts/imctl.py --profile sit package desktop --test-signing --install-test
+
+# 仅在专用交互式 Windows runner 上运行真实商业 UI 门禁
+python tests/test.py web-windows-e2e
 
 python scripts/imctl.py --profile prod backup create --reason pre-release
 python scripts/imctl.py --profile prod backup verify <backup-id>
@@ -99,6 +104,20 @@ python scripts/imctl.py remote deploy <release-id> --yes
 python scripts/imctl.py remote rollback <release-id> --yes
 python scripts/imctl.py diagnose
 ```
+
+`web-windows-e2e` 要求 production-signed installer 元数据、HTTPS/WSS SIT、固定版
+Playwright、Appium/NovaWindows 和一次性测试账号；缺失任一项都会失败，不会降级为
+API 模拟或 SKIP。required-check 定义见
+`.github/workflows/commercial-candidate-gate.yml`。真实签名材料必须由 runner/CI 密钥
+边界预置，不能提交到仓库。
+
+该门禁使用两个相互隔离的浏览器上下文，并在同一个正式 Windows 客户端中依次建立
+用户 A、用户 B 的账号命名空间和稳定设备身份。消息测试开始前，UI 必须分别显示每个
+账号的 Web + Windows 两个活跃 E2EE 设备；随后验证双方的 own-device envelope、
+账号切换隔离和重登录历史。因此报告代表四个逻辑设备，不把两个 API client 或同一个
+全局密钥库伪装成四设备证据。
+
+完整 runner 准备清单见 `tests/e2e/README.md`。
 
 ## 配置文件系统
 

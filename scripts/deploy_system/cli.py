@@ -202,6 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     adv_build = advanced_sub.add_parser("build", help="高级构建")
     adv_build.add_argument("--clean", action="store_true", help="构建前清理工作目录")
     adv_build.add_argument("--docker-only", action="store_true", help="只构建 Docker 镜像")
+    adv_build.add_argument("--skip-desktop", action="store_true", help="在非 Windows runner 跳过桌面端构建")
     adv_build.add_argument("--package-images", action="store_true", help="打包镜像到 build/dist/images")
     adv_build.add_argument("--dry-run", action="store_true", help="仅显示操作")
 
@@ -240,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     build = sub.add_parser("build", help="[兼容] 增量构建所有组件")
     build.add_argument("--clean", action="store_true", help="构建前清理")
     build.add_argument("--docker-only", action="store_true", help="只构建 Docker 镜像")
+    build.add_argument("--skip-desktop", action="store_true", help="在非 Windows runner 跳过桌面端构建")
     build.add_argument("--package-images", action="store_true", help="打包镜像")
     build.add_argument("--dry-run", action="store_true", help="仅显示操作")
 
@@ -872,6 +874,7 @@ def _cmd_sit(ctx: RuntimeContext, *, rebuild: bool = False, no_ai: bool = False,
     print("[SIT] Building release Docker images...")
     build_options = BuildOptions(
         profile="release",
+        environment=ctx.profile,
         clean=rebuild,
         skip_rust=False,
         skip_web=False,
@@ -1223,10 +1226,11 @@ def _dispatch_advanced(args, profile) -> None:
         runtime = ensure_runtime(env_file)
         options = BuildOptions(
             profile=profile.build_profile,
+            environment=profile.profile,
             clean=args.clean,
             skip_rust=args.docker_only,
             skip_web=args.docker_only,
-            skip_desktop=args.docker_only,
+            skip_desktop=args.docker_only or args.skip_desktop,
             skip_spring_ai=not profile.include_ai,
             docker=profile.docker_build,
             package_images=args.package_images,
@@ -1283,10 +1287,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == "package":
+        package_profile = load_profile(args.profile)
+        activate_profile_environment(package_profile)
         if args.package_target == "android":
             package_android(test_signing=args.test_signing, install_test=args.install_test)
         else:
             package_desktop(
+                environment=package_profile.profile,
                 test_signing=args.test_signing,
                 install_dependencies=not args.no_install,
                 install_test=args.install_test,
@@ -1496,10 +1503,11 @@ def main(argv: list[str] | None = None) -> None:
         runtime = ensure_runtime(env_file)
         options = BuildOptions(
             profile=profile.build_profile,
+            environment=profile.profile,
             clean=args.clean,
             skip_rust=args.docker_only,
             skip_web=args.docker_only,
-            skip_desktop=args.docker_only,
+            skip_desktop=args.docker_only or args.skip_desktop,
             skip_spring_ai=not profile.include_ai,
             docker=profile.docker_build,
             package_images=args.package_images,

@@ -14,7 +14,6 @@ export '../error/error_notifier.dart';
 // Features
 export '../../features/auth/presentation/auth_providers.dart';
 export '../../features/chat/presentation/chat_providers.dart';
-export '../../features/chat/data/file_providers.dart';
 export '../../features/contacts/presentation/contacts_providers.dart';
 export '../../features/moments/presentation/moments_providers.dart';
 export '../../features/settings/presentation/settings_providers.dart';

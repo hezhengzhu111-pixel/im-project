@@ -6,8 +6,10 @@ import 'package:im_core_flutter/im_core_flutter.dart';
 import 'package:im_l10n/im_l10n.dart';
 import 'package:im_ui/im_ui.dart';
 import 'package:im_shared_features/auth.dart';
+import 'package:im_shared_features/e2ee.dart';
 import '../presentation/settings_providers.dart';
 import 'widgets/delete_account_dialog.dart';
+import 'widgets/e2ee_recovery_dialogs.dart';
 import 'widgets/segmented_control.dart';
 import 'widgets/settings_nav_panel.dart';
 import 'widgets/settings_section.dart';
@@ -153,10 +155,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               onTap: () => context.push('/profile'),
             ),
             const Divider(height: 1, indent: 56),
-            ListTile(
-              leading: Icon(Icons.logout, color: theme.colorScheme.error),
-              title: Text(loc.accountLogout),
-              onTap: () => _showLogoutConfirm(context),
+            Semantics(
+              identifier: 'im.settings.logout',
+              button: true,
+              child: ListTile(
+                leading: Icon(Icons.logout, color: theme.colorScheme.error),
+                title: Text(loc.accountLogout),
+                onTap: () => _showLogoutConfirm(context),
+              ),
             ),
             const Divider(height: 1, indent: 56),
             ListTile(
@@ -451,7 +457,73 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ],
         ),
+        const SizedBox(height: 16),
+        SettingsSection(
+          title: loc.securityE2eeRecovery,
+          children: [
+            Semantics(
+              identifier: 'im.settings.e2ee.backup',
+              button: true,
+              child: ListTile(
+                leading: const Icon(Icons.enhanced_encryption_outlined),
+                title: Text(loc.securityE2eeBackup),
+                subtitle: Text(loc.securityE2eeBackupDesc),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _createE2eeBackup(loc),
+              ),
+            ),
+            const Divider(height: 1, indent: 56),
+            Semantics(
+              identifier: 'im.settings.e2ee.restore',
+              button: true,
+              child: ListTile(
+                leading: const Icon(Icons.restore_outlined),
+                title: Text(loc.securityE2eeRestore),
+                subtitle: Text(loc.securityE2eeRestoreDesc),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _restoreE2eeBackup(loc),
+              ),
+            ),
+            const Divider(height: 1, indent: 56),
+            Semantics(
+              identifier: 'im.settings.e2ee.devices',
+              button: true,
+              child: ListTile(
+                leading: const Icon(Icons.devices_outlined),
+                title: Text(loc.securityE2eeDevices),
+                subtitle: Text(loc.securityE2eeDevicesDesc),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showE2eeDevicesDialog(
+                  context,
+                  ref.read(e2eeManagerProvider),
+                ),
+              ),
+            ),
+          ],
+        ),
       ],
+    );
+  }
+
+  Future<void> _createE2eeBackup(AppLocalizations loc) async {
+    final success = await showE2eeBackupDialog(
+      context,
+      ref.read(e2eeManagerProvider),
+    );
+    if (!mounted || !success) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(loc.securityE2eeBackupSuccess)),
+    );
+  }
+
+  Future<void> _restoreE2eeBackup(AppLocalizations loc) async {
+    final success = await showE2eeRestoreDialog(
+      context,
+      ref.read(e2eeManagerProvider),
+    );
+    if (!mounted || !success) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(loc.securityE2eeRestoreSuccess)),
     );
   }
 
@@ -484,21 +556,25 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final loc = AppLocalizations.of(ctx)!;
     showDialog(
       context: ctx,
-      builder: (ctx) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: Text(loc.logoutConfirmTitle),
         content: Text(loc.logoutConfirmMessage),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => Navigator.of(dialogContext).pop(),
             child: Text(loc.commonCancel),
           ),
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              ref.read(authStateProvider.notifier).logout();
-              ctx.go('/login');
+          Semantics(
+            identifier: 'im.settings.logout.confirm',
+            button: true,
+            child: TextButton(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              await ref.read(authStateProvider.notifier).logout();
+              if (ctx.mounted) ctx.go('/login');
             },
             child: Text(loc.logoutConfirmAction),
+            ),
           ),
         ],
       ),

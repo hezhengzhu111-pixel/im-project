@@ -3,12 +3,14 @@
 /// Verifies:
 /// - retryAllFailed processes both pending and failed messages.
 /// - Failed retries persist only safe error codes, not raw exception text.
-/// - Max-retries enforcement marks messages as failed with a safe code.
+/// - Retry remains recoverable beyond the legacy max-retries field.
+/// - Storage is isolated by account.
 import 'package:flutter_test/flutter_test.dart';
-import 'package:idb_shim/idb_client_memory.dart';
 import 'package:im_core/core.dart';
 import 'package:im_shared_features/chat.dart' as shared;
 import 'package:im_web/features/chat/data/web_outbox_port.dart';
+
+import '../../helpers/fakes.dart';
 
 class _FakeSender {
   final List<shared.OutboxMessage> attempts = [];
@@ -34,28 +36,11 @@ Message _dummyMessage() => const Message(
       clientMessageId: 'cid-1',
     );
 
-const _testDbName = 'test_web_outbox_port';
-
-Future<List<shared.OutboxMessage>> _readAllMessages() async {
-  final db = await idbFactoryMemory.open(_testDbName);
-  final txn = db.transaction('messages', idbModeReadOnly);
-  final store = txn.objectStore('messages');
-  final result = <shared.OutboxMessage>[];
-  await store.openCursor(autoAdvance: true).forEach((cursor) {
-    final raw = cursor.value;
-    if (raw is Map) {
-      result.add(shared.OutboxMessage.fromMap(Map<String, dynamic>.from(raw)));
-    }
-  });
-  await txn.completed;
-  db.close();
-  return result;
-}
-
 void main() {
   group('WebOutboxPort', () {
     late WebOutboxPort outbox;
     late _FakeSender sender;
+    late FakeSecureStoragePort storage;
     var online = true;
 
     Future<void> _enqueue({
@@ -80,10 +65,11 @@ void main() {
 
     setUp(() async {
       online = true;
+      storage = FakeSecureStoragePort();
       outbox = WebOutboxPort(
-        idbFactory: idbFactoryMemory,
+        accountId: 'alice',
+        storage: storage,
         isOnline: () => online,
-        dbName: _testDbName,
       );
       await outbox.initialize();
       await outbox.clearAll();
@@ -128,23 +114,28 @@ void main() {
 
       final remaining = await outbox.getFailedCount();
       expect(remaining, 1);
-      final messages = await _readAllMessages();
-      expect(messages.first.lastError, 'socket_exception');
+      sender
+        ..attempts.clear()
+        ..error = null
+        ..response = _dummyMessage();
+      await outbox.retryAllFailed(sender.call);
+      expect(sender.attempts.single.lastError, 'socket_exception');
     });
 
-    test('max retries exceeded persists safe error code', () async {
+    test('legacy max retries does not make a message permanently stuck',
+        () async {
       await _enqueue(
         clientMessageId: 'max-1',
         status: shared.OutboxMessageStatus.failed,
         retryCount: 2,
       );
+      sender.response = _dummyMessage();
 
       await outbox.retryAllFailed(sender.call);
 
-      final messages = await _readAllMessages();
-      expect(messages.first.lastError, 'max_retries_exceeded');
-      expect(messages.first.status, shared.OutboxMessageStatus.failed);
-      expect(sender.attempts, isEmpty);
+      expect(sender.attempts, hasLength(1));
+      expect(sender.attempts.single.retryCount, 3);
+      expect(await outbox.getFailedCount(), 0);
     });
 
     test('retryAllFailed processes pending and failed in createdAt order',
@@ -215,6 +206,31 @@ void main() {
       expect(sentEvents.first.message!.id, 'server-1');
 
       await subscription.cancel();
+    });
+
+    test('accounts sharing one origin cannot read or clear each other outbox',
+        () async {
+      await _enqueue(clientMessageId: 'alice-pending');
+      final bob = WebOutboxPort(
+        accountId: 'bob',
+        storage: storage,
+        isOnline: () => online,
+      );
+      await bob.initialize();
+      expect(await bob.getPendingCount(), 0);
+      await bob.enqueue(const shared.OutboxMessage(
+        id: 'bob-id',
+        sessionKey: 'session-2',
+        receiverId: 'u3',
+        content: 'bob-content',
+        messageType: 'TEXT',
+        clientMessageId: 'bob-pending',
+      ));
+
+      await outbox.clearAll();
+      expect(await outbox.getPendingCount(), 0);
+      expect(await bob.getPendingCount(), 1);
+      await bob.dispose();
     });
   });
 }

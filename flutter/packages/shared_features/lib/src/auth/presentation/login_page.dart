@@ -110,8 +110,10 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 ),
               ),
               const SizedBox(height: 32),
-              TextField(
-                controller: _usernameController,
+              Semantics(
+                identifier: 'im.login.username',
+                child: TextField(
+                  controller: _usernameController,
                 style: const TextStyle(fontSize: 15),
                 decoration: InputDecoration(
                   hintText: '用户名',
@@ -142,11 +144,14 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     size: 20,
                   ),
                 ),
-                onSubmitted: (_) => _login(),
+                  onSubmitted: (_) => _login(),
+                ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _passwordController,
+              Semantics(
+                identifier: 'im.login.password',
+                child: TextField(
+                  controller: _passwordController,
                 obscureText: _obscurePassword,
                 style: const TextStyle(fontSize: 15),
                 decoration: InputDecoration(
@@ -191,14 +196,17 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     },
                   ),
                 ),
-                onSubmitted: (_) => _login(),
+                  onSubmitted: (_) => _login(),
+                ),
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
                 height: 44,
-                child: ElevatedButton(
-                  onPressed: _isLoading ? null : _login,
+                child: Semantics(
+                  identifier: 'im.login.submit',
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _login,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: ImTokens.wechatGreen,
                     disabledBackgroundColor:
@@ -224,7 +232,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                           ),
-                        ),
+                          ),
+                  ),
                 ),
               ),
               const SizedBox(height: 20),
@@ -238,14 +247,18 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       fontSize: 13,
                     ),
                   ),
-                  GestureDetector(
-                    onTap: () => context.go('/register'),
+                  Semantics(
+                    identifier: 'im.login.open-register',
+                    link: true,
+                    child: GestureDetector(
+                      onTap: () => context.go('/register'),
                     child: const Text(
                       '立即注册',
                       style: TextStyle(
                         color: ImTokens.wechatGreen,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
+                      ),
                       ),
                     ),
                   ),

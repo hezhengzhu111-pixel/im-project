@@ -28,6 +28,16 @@ class AppLogger {
     ErrorReporterPort? errorReporter,
     ErrorSanitizer? sanitizer,
   }) async {
+    final previousSink = _logSink;
+    _logSink = null;
+    if (previousSink != null) {
+      try {
+        await previousSink.flush();
+        await previousSink.close();
+      } catch (_) {
+        // A failed previous sink must not prevent startup retry.
+      }
+    }
     _instance = AppLogger._(
       tag,
       errorReporter,
@@ -38,12 +48,19 @@ class AppLogger {
 
   static Future<void> _initLogFile() async {
     try {
-      final directory = await getApplicationSupportDirectory();
-      final logDir = Directory('${directory.path}/logs');
+      final diagnosticPath =
+          Platform.environment['IM_DESKTOP_DIAGNOSTIC_LOG_FILE']?.trim();
+      final File logFile;
+      if (diagnosticPath != null && diagnosticPath.isNotEmpty) {
+        logFile = File(diagnosticPath);
+      } else {
+        final directory = await getApplicationSupportDirectory();
+        logFile = File('${directory.path}/logs/app.log');
+      }
+      final logDir = logFile.parent;
       if (!await logDir.exists()) {
         await logDir.create(recursive: true);
       }
-      final logFile = File('${logDir.path}/app.log');
       final logSink = logFile.openWrite(mode: FileMode.append);
       _logSink = logSink;
       logSink.writeln('=== Session started at ${DateTime.now()} ===');

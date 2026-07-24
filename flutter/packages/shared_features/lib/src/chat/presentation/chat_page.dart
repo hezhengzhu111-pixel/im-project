@@ -581,6 +581,16 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     sessionId,
                     msg.clientMessageId ?? msg.messageId ?? msg.id,
                   ),
+              onRecall: msg.senderId == currentUserId &&
+                      msg.messageId != null &&
+                      msg.messageId!.isNotEmpty &&
+                      msg.status.toUpperCase() != 'RECALLED'
+                  ? () async {
+                      await ref
+                          .read(chatStateProvider.notifier)
+                          .recallMessage(msg.messageId!);
+                    }
+                  : null,
             ),
           );
         },
@@ -1149,11 +1159,15 @@ class _GlassChatHeader extends StatelessWidget {
             if (status == E2eeSessionStatus.plaintext &&
                 onStartEncryption != null) ...[
               const SizedBox(width: 8),
-              PrimarySolidButton(
-                label: loc.e2eeInitiate,
-                icon: Icons.lock_outline,
-                compact: true,
-                onPressed: onStartEncryption,
+              Semantics(
+                identifier: 'im.chat.e2ee.start',
+                button: true,
+                child: PrimarySolidButton(
+                  label: loc.e2eeInitiate,
+                  icon: Icons.lock_outline,
+                  compact: true,
+                  onPressed: onStartEncryption,
+                ),
               ),
             ],
           ],

@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Sequence
 
 from . import paths
-from .builder import build_desktop, prepare_client_workspace
+from .builder import (
+    build_desktop,
+    prepare_client_workspace,
+    resolve_desktop_build_config,
+)
 from .progress import running_stage, stage as progress_stage, subtask as progress_subtask
 from .source_guard import check_source_pollution
 
@@ -84,6 +88,7 @@ def package_android(*, test_signing: bool = False, install_test: bool = False) -
 
 def package_desktop(
     *,
+    environment: str = "local",
     test_signing: bool = False,
     install_dependencies: bool = True,
     install_test: bool = False,
@@ -93,6 +98,10 @@ def package_desktop(
         if os.name != "nt":
             raise SystemExit("Desktop packaging requires a Windows host.")
         prepare_client_workspace()
+        try:
+            client_config = resolve_desktop_build_config(environment, "release")
+        except ValueError as exc:
+            raise SystemExit(f"Desktop release configuration is invalid: {exc}") from exc
         inno = _find_inno_setup()
         if inno is None and install_dependencies:
             _install_inno_setup()
@@ -106,7 +115,11 @@ def package_desktop(
     progress_stage("ffi", "running")
     progress_stage("client", "running")
     try:
-        build_desktop("release")
+        build_desktop(
+            "release",
+            deployment_environment=environment,
+            client_config=client_config,
+        )
     except BaseException as exc:
         progress_stage("ffi", "failed", detail=str(exc))
         progress_stage("client", "failed", detail=str(exc))
@@ -128,7 +141,14 @@ def package_desktop(
     script = paths.WORK_DIR / "deploy-console" / "installer" / "im-client.iss"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(
-        _inno_script(desktop_dir, output_dir, base_name, version), encoding="utf-8"
+        _inno_script(
+            desktop_dir,
+            output_dir,
+            base_name,
+            version,
+            client_config,
+        ),
+        encoding="utf-8",
     )
     with running_stage("signing"):
         _sign_windows_file(signtool, app_exe, signing)
@@ -139,10 +159,21 @@ def package_desktop(
         _sign_windows_file(signtool, destination, signing)
     with running_stage("verify"):
         _verify_windows_signature(destination)
+        if environment == "prod":
+            from .builder import scan_release_artifacts
+
+            scan_release_artifacts(output_dir, production=True)
         if install_test:
-            _probe_windows_installer(destination)
+            _probe_windows_installer(destination, client_config)
     with running_stage("register"):
-        _write_artifact_metadata(destination, version, commit, signing_status, ["x64", "rust-ffi"])
+        _write_artifact_metadata(
+            destination,
+            version,
+            commit,
+            signing_status,
+            ["x64", "rust-ffi"],
+            client_build=client_config.metadata(),
+        )
         _assert_source_clean()
     print(f"[PACKAGE] Windows installer: {paths.relative(destination)}")
     return destination
@@ -506,8 +537,11 @@ def _probe_android_apk(path: Path) -> None:
     print(f"[PACKAGE] Android install/start probe passed on {serial}.")
 
 
-def _probe_windows_installer(path: Path) -> None:
-    """Silently install into build/runtime, launch the app, and verify it stays alive."""
+def _probe_windows_installer(
+    path: Path,
+    client_config: ClientBuildConfig,
+) -> None:
+    """Install and require an in-app UI/bridge/config readiness attestation."""
     install_dir = paths.RUNTIME_DIR / "deploy-console" / "install-tests" / "windows"
     install_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -531,21 +565,57 @@ def _probe_windows_installer(path: Path) -> None:
     bridge = install_dir / "im_rust_bridge.dll"
     if not executable.is_file() or not bridge.is_file():
         raise SystemExit("Installed desktop client is missing the executable or Rust FFI library.")
+    readiness_file = install_dir.parent / (
+        f"im-desktop-readiness-{os.getpid()}-{time.time_ns()}.json"
+    )
+    launch_environment = dict(os.environ)
+    launch_environment["IM_DESKTOP_READINESS_FILE"] = str(readiness_file)
     process = subprocess.Popen(
         [str(executable)],
         cwd=str(install_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=launch_environment,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
-        try:
-            return_code = process.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            return_code = None
-        if return_code is not None:
-            raise SystemExit(f"Installed desktop client exited during launch probe (code {return_code}).")
+        readiness: dict[str, object] | None = None
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            return_code = process.poll()
+            if return_code is not None:
+                raise SystemExit(
+                    f"Installed desktop client exited during readiness probe (code {return_code})."
+                )
+            if readiness_file.is_file():
+                try:
+                    readiness = json.loads(readiness_file.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise SystemExit("Desktop readiness report is unreadable.") from exc
+                break
+            time.sleep(0.25)
+        if readiness is None:
+            raise SystemExit(
+                "Desktop UI/Rust Bridge/config readiness was not reported within 30 seconds."
+            )
+        expected = {
+            "processId": process.pid,
+            "uiReady": True,
+            "bridgeApiVersion": 1,
+            "environment": client_config.environment,
+            "endpointId": client_config.endpoint_id,
+        }
+        mismatches = {
+            key: {"expected": value, "actual": readiness.get(key)}
+            for key, value in expected.items()
+            if readiness.get(key) != value
+        }
+        if mismatches:
+            raise SystemExit(
+                "Desktop readiness report failed validation: "
+                + json.dumps(mismatches, ensure_ascii=True, sort_keys=True)
+            )
     finally:
         if process.poll() is None:
             process.terminate()
@@ -554,10 +624,43 @@ def _probe_windows_installer(path: Path) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
-    print(f"[PACKAGE] Windows install/start probe passed: {paths.relative(executable)}")
+        readiness_file.unlink(missing_ok=True)
+    uninstaller = install_dir / "unins000.exe"
+    if not uninstaller.is_file():
+        raise SystemExit("Installed desktop client is missing its uninstaller.")
+    subprocess.run(
+        [
+            str(uninstaller),
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+        ],
+        cwd=str(install_dir),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=180,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    for _ in range(20):
+        if not executable.exists():
+            break
+        time.sleep(0.25)
+    if executable.exists():
+        raise SystemExit("Desktop client remained installed after the uninstall smoke test.")
+    print("[PACKAGE] Windows install/start/uninstall probe passed.")
 
 
-def _write_artifact_metadata(path: Path, version: str, commit: str, signature: str, targets: list[str]) -> None:
+def _write_artifact_metadata(
+    path: Path,
+    version: str,
+    commit: str,
+    signature: str,
+    targets: list[str],
+    *,
+    client_build: dict[str, str | int] | None = None,
+) -> None:
     metadata = {
         "schemaVersion": 1,
         "name": path.name,
@@ -570,19 +673,27 @@ def _write_artifact_metadata(path: Path, version: str, commit: str, signature: s
         "targets": targets,
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
+    if client_build is not None:
+        metadata["clientBuild"] = client_build
     path.with_suffix(path.suffix + ".json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _inno_script(source_dir: Path, output_dir: Path, base_name: str, version: str) -> str:
+def _inno_script(
+    source_dir: Path,
+    output_dir: Path,
+    base_name: str,
+    version: str,
+    client_config: ClientBuildConfig,
+) -> str:
     source = str(source_dir).replace('"', '""')
     output = str(output_dir).replace('"', '""')
     return f"""[Setup]
-AppId={{{{C24A5CB5-72A7-4F51-A5D8-39A55EC0587C}}}}
-AppName=IM Client
+AppId={client_config.app_id}
+AppName={client_config.app_name}
 AppVersion={version}
-AppPublisher=IM Project
-DefaultDirName={{autopf}}\\IM Client
-DefaultGroupName=IM Client
+AppPublisher={client_config.publisher}
+DefaultDirName={{autopf}}\\{client_config.app_name}
+DefaultGroupName={client_config.app_name}
 OutputDir={output}
 OutputBaseFilename={base_name}
 Compression=lzma2/ultra64
@@ -597,14 +708,20 @@ WizardStyle=modern
 Source: "{source}\\*"; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{{autoprograms}}\\IM Client"; Filename: "{{app}}\\im_desktop.exe"
-Name: "{{autodesktop}}\\IM Client"; Filename: "{{app}}\\im_desktop.exe"; Tasks: desktopicon
+Name: "{{autoprograms}}\\{client_config.app_name}"; Filename: "{{app}}\\im_desktop.exe"; AppUserModelID: "{client_config.app_user_model_id}"
+Name: "{{autodesktop}}\\{client_config.app_name}"; Filename: "{{app}}\\im_desktop.exe"; Tasks: desktopicon; AppUserModelID: "{client_config.app_user_model_id}"
+
+[Registry]
+Root: HKCU; Subkey: "Software\\Classes\\{client_config.uri_scheme}"; ValueType: string; ValueName: ""; ValueData: "URL:{client_config.app_name} Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\\Classes\\{client_config.uri_scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\\Classes\\{client_config.uri_scheme}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\im_desktop.exe,0"
+Root: HKCU; Subkey: "Software\\Classes\\{client_config.uri_scheme}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: \"\"\"{{app}}\\im_desktop.exe\"\" \"\"%1\"\"\"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Run]
-Filename: "{{app}}\\im_desktop.exe"; Description: "Launch IM Client"; Flags: nowait postinstall skipifsilent
+Filename: "{{app}}\\im_desktop.exe"; Description: "Launch {client_config.app_name}"; Flags: nowait postinstall skipifsilent
 """
 
 

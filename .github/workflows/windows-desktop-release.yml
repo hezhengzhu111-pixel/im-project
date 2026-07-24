@@ -1,0 +1,131 @@
+name: Windows Desktop Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      sit_api_base_url:
+        description: Explicit SIT API base URL (HTTPS)
+        type: string
+        required: true
+      sit_ws_base_url:
+        description: Explicit SIT WebSocket base URL (WSS)
+        type: string
+        required: true
+      sit_endpoint_id:
+        description: Stable non-secret SIT endpoint identifier
+        type: string
+        required: true
+      app_name:
+        description: Approved Windows product display name
+        type: string
+        required: true
+      publisher:
+        description: Approved Windows publisher/company name
+        type: string
+        required: true
+      windows_app_id:
+        description: Stable Inno Setup product UUID
+        type: string
+        required: true
+      windows_aumid:
+        description: Stable Windows AppUserModelID
+        type: string
+        required: true
+      toast_activator_guid:
+        description: Stable Windows Toast activator UUID
+        type: string
+        required: true
+      uri_scheme:
+        description: Approved lowercase client URI scheme
+        type: string
+        required: true
+      window_policy:
+        description: Explicit exit/tray-on-close/tray-on-close-and-minimize policy
+        type: string
+        required: true
+      install_test:
+        description: Install, launch, and uninstall the generated package
+        type: boolean
+        default: true
+
+env:
+  RUST_VERSION: "1.95.0"
+  FLUTTER_VERSION: "3.44.0"
+  PYTHON_VERSION: "3.12.10"
+  IM_CLIENT_API_BASE_URL: ${{ inputs.sit_api_base_url }}
+  IM_CLIENT_WS_BASE_URL: ${{ inputs.sit_ws_base_url }}
+  IM_CLIENT_ENDPOINT_ID: ${{ inputs.sit_endpoint_id }}
+  IM_CLIENT_APP_NAME: ${{ inputs.app_name }}
+  IM_CLIENT_PUBLISHER: ${{ inputs.publisher }}
+  IM_CLIENT_WINDOWS_APP_ID: ${{ inputs.windows_app_id }}
+  IM_CLIENT_WINDOWS_AUMID: ${{ inputs.windows_aumid }}
+  IM_CLIENT_TOAST_ACTIVATOR_GUID: ${{ inputs.toast_activator_guid }}
+  IM_CLIENT_URI_SCHEME: ${{ inputs.uri_scheme }}
+  IM_CLIENT_WINDOW_POLICY: ${{ inputs.window_policy }}
+
+jobs:
+  windows-desktop-release:
+    name: Windows release package and install smoke
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: python -m pip install -r scripts/requirements.txt
+
+      - name: Preflight source isolation and endpoint configuration
+        shell: pwsh
+        run: |
+          python scripts/imctl.py clean source-pollution
+          python scripts/imctl.py doctor
+          if (-not $env:IM_CLIENT_API_BASE_URL.StartsWith("https://")) {
+            throw "sit_api_base_url must use HTTPS"
+          }
+          if (-not $env:IM_CLIENT_WS_BASE_URL.StartsWith("wss://")) {
+            throw "sit_ws_base_url must use WSS"
+          }
+
+      - name: Build, sign, verify, install, launch, and uninstall
+        shell: pwsh
+        run: |
+          $arguments = @(
+            "scripts/imctl.py",
+            "--profile", "sit",
+            "package", "desktop",
+            "--test-signing"
+          )
+          if ("${{ inputs.install_test }}" -eq "true") {
+            $arguments += "--install-test"
+          }
+          python @arguments
+
+      - name: Upload Windows release artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: im-windows-desktop-${{ github.sha }}
+          path: |
+            build/dist/packages/windows/
+            build/dist/flutter/desktop/build-metadata.json
+            build/reports/
+            build/logs/
+          if-no-files-found: error
+          retention-days: 14

@@ -18,7 +18,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       return authGuardRedirect(
         isAuthenticated: authState.isAuthenticated,
-        isLoading: authState.isLoading,
+        isLoading: !authState.authReady,
         currentPath: state.uri.path,
         permissions: authState.permissions,
       );
@@ -43,6 +43,13 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/chat',
             name: RouteNames.chat,
             builder: (context, state) => const ChatPage(),
+          ),
+          GoRoute(
+            path: '/chat/:sessionId',
+            name: 'chatSession',
+            builder: (context, state) => ChatPage(
+              sessionId: state.pathParameters['sessionId'],
+            ),
           ),
           GoRoute(
             path: '/contacts',

@@ -117,11 +117,15 @@ class _GroupListPageState extends ConsumerState<GroupListPage> {
                           ),
                           tooltip: loc.joinGroupTooltip,
                         ),
-                        PrimarySolidButton(
-                          label: loc.groupCreateTooltip,
-                          icon: Icons.add,
-                          compact: true,
-                          onPressed: () => context.push('/groups/create'),
+                        Semantics(
+                          identifier: 'im.groups.create.open',
+                          button: true,
+                          child: PrimarySolidButton(
+                            label: loc.groupCreateTooltip,
+                            icon: Icons.add,
+                            compact: true,
+                            onPressed: () => context.push('/groups/create'),
+                          ),
                         ),
                       ],
                     ),

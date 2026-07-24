@@ -14,12 +14,14 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     required this.isMe,
     this.onRetry,
+    this.onRecall,
     super.key,
   });
 
   final Message message;
   final bool isMe;
   final VoidCallback? onRetry;
+  final Future<void> Function()? onRecall;
 
   @override
   Widget build(BuildContext context) {
@@ -119,24 +121,27 @@ class MessageBubble extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (recalled)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.info_outline,
-                  size: 16,
-                  color: ImTokens.wechatTextSecondary,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  loc.chatRecalled,
-                  style: TextStyle(
+            Semantics(
+              identifier: 'im.chat.message.recalled',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 16,
                     color: ImTokens.wechatTextSecondary,
-                    fontSize: 14,
-                    fontStyle: FontStyle.italic,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Text(
+                    loc.chatRecalled,
+                    style: TextStyle(
+                      color: ImTokens.wechatTextSecondary,
+                      fontSize: 14,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                ],
+              ),
             )
           else if (decryptFailed)
             Row(
@@ -202,11 +207,35 @@ class MessageBubble extends StatelessWidget {
                 if (failed && onRetry != null)
                   _RetryStatusButton(onRetry: onRetry!)
                 else
-                  Icon(
-                    _statusIcon(message.status),
-                    size: 14,
-                    color: _statusColor(context, message.status),
+                  Semantics(
+                    identifier:
+                        'im.chat.status.${message.status.toLowerCase()}',
+                    child: Icon(
+                      _statusIcon(message.status),
+                      size: 14,
+                      color: _statusColor(context, message.status),
+                    ),
                   ),
+                if (onRecall != null) ...[
+                  const SizedBox(width: 4),
+                  Semantics(
+                    identifier: 'im.chat.recall',
+                    button: true,
+                    child: TextButton(
+                      onPressed: onRecall,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(32, 24),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text(
+                        loc.chatRecallAction,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),

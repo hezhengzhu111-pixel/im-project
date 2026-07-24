@@ -3,7 +3,7 @@ import 'package:im_core/core.dart';
 /// Pure logic for computing read receipt updates.
 ///
 /// This module extracts the "which messages should be marked READ" computation
-/// from [ChatNotifierWithOutbox._handleReadReceipt] into testable, stateless
+/// from the shared chat notifier into testable, stateless
 /// functions. No Riverpod, no StateNotifier, no side effects.
 class ReadReceiptHandler {
   const ReadReceiptHandler._();

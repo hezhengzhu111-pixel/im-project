@@ -3,8 +3,11 @@ import 'dart:math';
 
 import 'package:im_core/core.dart';
 import 'e2ee_api.dart';
+import 'e2ee_backup_cipher.dart';
+import 'e2ee_key_material_validator.dart';
 import 'e2ee_key_store.dart';
 import 'e2ee_meta_store.dart';
+import 'e2ee_otk_allocator.dart';
 import 'e2ee_session_store.dart';
 
 /// Core E2EE orchestrator.
@@ -19,7 +22,11 @@ class E2eeManager {
     required this.sessionStore,
     required this.metaStore,
     required this.currentUserId,
-  });
+    E2eeBackupCipher? backupCipher,
+    E2eeKeyMaterialValidator? keyMaterialValidator,
+  })  : backupCipher = backupCipher ?? E2eeBackupCipher(),
+        keyMaterialValidator =
+            keyMaterialValidator ?? E2eeKeyMaterialValidator();
 
   final E2eeBridge adapter;
   final E2eeApi api;
@@ -27,9 +34,14 @@ class E2eeManager {
   final E2eeSessionStore sessionStore;
   final E2eeMetaStore metaStore;
   final String? currentUserId;
+  final E2eeBackupCipher backupCipher;
+  final E2eeKeyMaterialValidator keyMaterialValidator;
 
   static const _otkCount = 100;
   static const _otkReplenishThreshold = 20;
+  static const _backupPayloadVersion = 1;
+  static const _backupFormat = 'argon2id-aes256gcm-v1';
+  static const _recoveryPolicy = 'identity-only-v1';
 
   late String _deviceId;
   bool _initialized = false;
@@ -77,16 +89,11 @@ class E2eeManager {
     if (existingKeys == null) {
       // Generate fresh key bundle via FRB.
       final bundleJson = await adapter.generateKeyBundleJson(_otkCount);
-
-      // Store full key material (JSON) in local storage.
-      await keyStore.saveKeyMaterial(jsonEncode(bundleJson));
-      await keyStore.saveDeviceId(_deviceId);
-
-      // Extract and store the public bundle separately for quick access.
       final publicBundle = bundleJson['public_bundle'] as Map<String, dynamic>;
-      await keyStore.savePublicBundle(jsonEncode(publicBundle));
 
-      // Upload public bundle to server.
+      // Publish before committing local state. If the request fails, a retry
+      // uses the same device ID and cannot leave an apparently registered
+      // local key bundle that the server has never accepted.
       final otkPairs = bundleJson['otk_pairs'] as List<dynamic>;
       final publishedIds = otkPairs
           .map((otk) => (otk as Map<String, dynamic>)['id'] as int)
@@ -102,6 +109,9 @@ class E2eeManager {
         'oneTimePreKeys': publicBundle['one_time_pre_keys'],
       });
 
+      await keyStore.saveKeyMaterial(jsonEncode(bundleJson));
+      await keyStore.saveDeviceId(_deviceId);
+      await keyStore.savePublicBundle(jsonEncode(publicBundle));
       await metaStore.setPublishedOtkIds(_deviceId, publishedIds);
 
       // New key material invalidates all existing sessions.
@@ -132,30 +142,361 @@ class E2eeManager {
       final existingOtkPairs = List<dynamic>.from(
         keyMaterial['otk_pairs'] as List<dynamic>? ?? const [],
       );
-      final freshOtkPairs = List<dynamic>.from(
-        freshBundle['otk_pairs'] as List<dynamic>? ?? const [],
-      );
-      keyMaterial['otk_pairs'] = [...existingOtkPairs, ...freshOtkPairs];
-
       final publicBundle = keyMaterial['public_bundle'] as Map<String, dynamic>;
       final freshPublicBundle =
           freshBundle['public_bundle'] as Map<String, dynamic>;
-      final freshPublicOpks =
-          freshPublicBundle['one_time_pre_keys'] as List<dynamic>? ?? const [];
+      final existingPublicOpks = List<dynamic>.from(
+        publicBundle['one_time_pre_keys'] as List<dynamic>? ?? const [],
+      );
+      final publishedIds = await metaStore.getPublishedOtkIds(_deviceId);
+      final allocated = E2eeOtkAllocator.allocate(
+        freshPrivatePairs: _mapList(freshBundle['otk_pairs']),
+        freshPublicKeys: _mapList(freshPublicBundle['one_time_pre_keys']),
+        existingPrivateIds: existingOtkPairs.map(_otkId),
+        publishedIds: publishedIds,
+      );
+
+      keyMaterial['otk_pairs'] = [
+        ...existingOtkPairs,
+        ...allocated.privatePairs,
+      ];
+      publicBundle['one_time_pre_keys'] = [
+        ...existingPublicOpks,
+        ...allocated.publicKeys,
+      ];
 
       await keyStore.saveKeyMaterial(jsonEncode(keyMaterial));
       await keyStore.savePublicBundle(jsonEncode(publicBundle));
       await api.refillOpk({
         'deviceId': _deviceId,
-        'oneTimePreKeys': freshPublicOpks,
+        'oneTimePreKeys': allocated.publicKeys,
       });
-
-      final newOtkIds = freshOtkPairs
-          .map((otk) => (otk as Map<String, dynamic>)['id'] as int)
-          .toList();
-      await metaStore.setPublishedOtkIds(_deviceId, newOtkIds);
+      await metaStore.setPublishedOtkIds(
+        _deviceId,
+        allocated.publishedIds,
+      );
     } catch (_) {
       // OPK replenishment failure is non-fatal; the server will mark SPK fallback.
+    }
+  }
+
+  static List<Map<String, dynamic>> _mapList(Object? value) {
+    if (value is! List) {
+      throw const FormatException('E2EE OTK batch must be a list');
+    }
+    return value
+        .map((entry) {
+          if (entry is! Map) {
+            throw const FormatException('E2EE OTK entry must be an object');
+          }
+          return entry.map((key, item) => MapEntry('$key', item));
+        })
+        .toList();
+  }
+
+  static int _otkId(Object? value) {
+    if (value is! Map || value['id'] is! int) {
+      throw const FormatException('E2EE OTK entry has no valid ID');
+    }
+    return value['id'] as int;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Encrypted backup and device recovery
+  // ---------------------------------------------------------------------------
+
+  /// Creates an account-bound, password-encrypted backup of long-term E2EE
+  /// identity material. One-time pre-keys and ratchet sessions are never
+  /// included, so restoring cannot reuse consumed keys or rewind a session.
+  Future<void> createKeyBackup(String passphrase) async {
+    final accountId = _requiredAccountId();
+    await ensureDeviceRegistered();
+    final rawMaterial = await keyStore.getKeyMaterial();
+    if (rawMaterial == null) {
+      throw StateError('E2EE key material is unavailable');
+    }
+    final material = _longTermBackupMaterial(_object(
+      jsonDecode(rawMaterial),
+      'E2EE key material',
+    ));
+    await keyMaterialValidator.validate(material);
+
+    final salt = List<int>.generate(
+      E2eeBackupCipher.saltLength,
+      (_) => Random.secure().nextInt(256),
+    );
+    final encryptedBackup = await backupCipher.encrypt(
+      payload: {
+        'version': _backupPayloadVersion,
+        'accountId': accountId,
+        'sourceDeviceId': _deviceId,
+        'recoveryPolicy': _recoveryPolicy,
+        'keyMaterial': material,
+      },
+      passphrase: passphrase,
+      salt: salt,
+      accountId: accountId,
+      sourceDeviceId: _deviceId,
+    );
+    await api.uploadKeyBackup({
+      'deviceId': _deviceId,
+      'encryptedBackup': encryptedBackup,
+      'salt': base64Encode(salt),
+      'backupVersion': _backupPayloadVersion,
+    });
+  }
+
+  /// Restores the backed-up identity onto a newly generated device ID.
+  ///
+  /// Existing source/current devices are revoked before the recovered keys are
+  /// committed locally. Fresh OTKs are generated and all ratchet sessions are
+  /// cleared; historical messages follow the product's identity-only recovery
+  /// policy and are not decrypted from a backed-up ratchet state.
+  Future<String> restoreKeyBackup(String passphrase) async {
+    await init();
+    final accountId = _requiredAccountId();
+    final oldDeviceId = _deviceId;
+    final activeDevices = await listOwnDevices();
+    final response = await api.getKeyBackup();
+    _expectExactKeys(response, const {
+      'sourceDeviceId',
+      'encryptedBackup',
+      'salt',
+      'backupVersion',
+      'backupFormat',
+      'updatedAt',
+    });
+    final sourceDeviceId = _requiredString(
+      response['sourceDeviceId'],
+      'sourceDeviceId',
+      maxLength: 64,
+    );
+    final encryptedBackup = _requiredString(
+      response['encryptedBackup'],
+      'encryptedBackup',
+      maxLength: E2eeBackupCipher.maxPlaintextBytes * 2,
+    );
+    if (response['backupVersion'] != _backupPayloadVersion ||
+        response['backupFormat'] != _backupFormat) {
+      throw const FormatException('Unsupported E2EE backup format');
+    }
+    final salt = _decodeBase64Exact(
+      response['salt'],
+      E2eeBackupCipher.saltLength,
+      'salt',
+    );
+    final payload = await backupCipher.decrypt(
+      encryptedBackup: encryptedBackup,
+      passphrase: passphrase,
+      salt: salt,
+      accountId: accountId,
+      sourceDeviceId: sourceDeviceId,
+    );
+    _expectExactKeys(payload, const {
+      'version',
+      'accountId',
+      'sourceDeviceId',
+      'recoveryPolicy',
+      'keyMaterial',
+    });
+    if (payload['version'] != _backupPayloadVersion ||
+        payload['accountId'] != accountId ||
+        payload['sourceDeviceId'] != sourceDeviceId ||
+        payload['recoveryPolicy'] != _recoveryPolicy) {
+      throw const FormatException('E2EE backup context is invalid');
+    }
+    final backedUpMaterial = _object(
+      payload['keyMaterial'],
+      'E2EE backup key material',
+    );
+    await keyMaterialValidator.validate(backedUpMaterial);
+
+    final freshBundle = await adapter.generateKeyBundleJson(_otkCount);
+    final freshPublicBundle = _object(
+      freshBundle['public_bundle'],
+      'fresh E2EE public bundle',
+    );
+    final restoredMaterial = _cloneObject(backedUpMaterial);
+    final restoredPublicBundle = _object(
+      restoredMaterial['public_bundle'],
+      'restored E2EE public bundle',
+    );
+    final freshPrivateOtks = _mapList(freshBundle['otk_pairs']);
+    final freshPublicOtks = _mapList(freshPublicBundle['one_time_pre_keys']);
+    final allocation = E2eeOtkAllocator.allocate(
+      freshPrivatePairs: freshPrivateOtks,
+      freshPublicKeys: freshPublicOtks,
+      existingPrivateIds: const [],
+      publishedIds: const [],
+    );
+    restoredMaterial['otk_pairs'] = allocation.privatePairs;
+    restoredPublicBundle['one_time_pre_keys'] = allocation.publicKeys;
+
+    final newDeviceId = metaStore.generateDeviceId();
+    await api.uploadBundle({
+      'deviceId': newDeviceId,
+      'identityKey': restoredPublicBundle['identity_key'],
+      'signingIdentityKey': restoredPublicBundle['signing_key'],
+      'signedPreKey': _object(
+        restoredPublicBundle['signed_pre_key'],
+        'restored signed pre-key',
+      )['key'],
+      'signedPreKeySignature':
+          restoredPublicBundle['signed_pre_key_signature'],
+      'oneTimePreKeys': allocation.publicKeys,
+    });
+
+    final activeIds = activeDevices
+        .map((device) => device['deviceId'])
+        .whereType<String>()
+        .toSet();
+    final revokeIds = {sourceDeviceId, oldDeviceId}
+        .where((deviceId) => deviceId != newDeviceId)
+        .where(activeIds.contains)
+        .toList();
+    try {
+      for (final deviceId in revokeIds) {
+        await api.deleteDevice(deviceId);
+      }
+      await keyStore.saveKeyMaterial(jsonEncode(restoredMaterial));
+      await keyStore.savePublicBundle(jsonEncode(restoredPublicBundle));
+      await keyStore.saveDeviceId(newDeviceId);
+      await sessionStore.clearAll();
+      await metaStore.setPublishedOtkIds(
+        newDeviceId,
+        allocation.publishedIds,
+      );
+      await metaStore.setDeviceId(newDeviceId);
+    } catch (_) {
+      try {
+        await api.deleteDevice(newDeviceId);
+      } catch (_) {
+        // The server may already have completed cleanup.
+      }
+      try {
+        await keyStore.clearAll();
+        await sessionStore.clearAll();
+        await metaStore.setDeviceId(metaStore.generateDeviceId());
+      } catch (_) {
+        // Preserve the original recovery error without exposing key material.
+      }
+      rethrow;
+    }
+
+    await metaStore.clearPublishedOtkIds(oldDeviceId);
+    _deviceId = newDeviceId;
+    _loadedSessions.clear();
+    return newDeviceId;
+  }
+
+  Future<List<Map<String, dynamic>>> listOwnDevices() async {
+    await init();
+    return api.getDevices(_requiredAccountId());
+  }
+
+  Future<String> getCurrentDeviceId() => ensureDeviceRegistered();
+
+  Future<void> revokeDevice(String deviceId) async {
+    await init();
+    if (deviceId == _deviceId) {
+      throw StateError('The current E2EE device cannot revoke itself');
+    }
+    await api.deleteDevice(deviceId);
+  }
+
+  String _requiredAccountId() {
+    final accountId = currentUserId?.trim() ?? '';
+    if (accountId.isEmpty || accountId.length > 128) {
+      throw StateError('Authenticated account is required for E2EE recovery');
+    }
+    return accountId;
+  }
+
+  static Map<String, dynamic> _longTermBackupMaterial(
+    Map<String, dynamic> material,
+  ) {
+    final publicBundle = _object(
+      material['public_bundle'],
+      'E2EE public bundle',
+    );
+    final signedPreKey = _object(
+      publicBundle['signed_pre_key'],
+      'E2EE signed pre-key',
+    );
+    return {
+      'bridge_api_version': material['bridge_api_version'],
+      'identity_key_pair_bincode': material['identity_key_pair_bincode'],
+      'signing_public_key': material['signing_public_key'],
+      'signing_private_key_bytes': material['signing_private_key_bytes'],
+      'signed_pre_key_pair_bincode':
+          material['signed_pre_key_pair_bincode'],
+      'signed_pre_key_id': material['signed_pre_key_id'],
+      'public_bundle': {
+        'identity_key': publicBundle['identity_key'],
+        'signing_key': publicBundle['signing_key'],
+        'signed_pre_key': {
+          'id': signedPreKey['id'],
+          'key': signedPreKey['key'],
+        },
+        'signed_pre_key_signature':
+            publicBundle['signed_pre_key_signature'],
+        'one_time_pre_keys': const <Object>[],
+      },
+      'otk_pairs': const <Object>[],
+    };
+  }
+
+  static Map<String, dynamic> _cloneObject(Map<String, dynamic> value) {
+    return _object(jsonDecode(jsonEncode(value)), 'E2EE backup key material');
+  }
+
+  static Map<String, dynamic> _object(Object? value, String label) {
+    if (value is! Map) throw FormatException('$label must be an object');
+    return value.map((key, item) => MapEntry('$key', item));
+  }
+
+  static String _requiredString(
+    Object? value,
+    String label, {
+    required int maxLength,
+  }) {
+    if (value is! String || value.trim().isEmpty || value.length > maxLength) {
+      throw FormatException('Invalid E2EE backup $label');
+    }
+    return value;
+  }
+
+  static List<int> _decodeBase64Exact(
+    Object? value,
+    int expectedLength,
+    String label,
+  ) {
+    final encoded = _requiredString(
+      value,
+      label,
+      maxLength: expectedLength * 2,
+    );
+    try {
+      final bytes = base64Decode(encoded);
+      if (bytes.length != expectedLength) {
+        throw FormatException('Invalid E2EE backup $label');
+      }
+      return bytes;
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw FormatException('Invalid E2EE backup $label');
+    }
+  }
+
+  static void _expectExactKeys(
+    Map<String, dynamic> value,
+    Set<String> expected,
+  ) {
+    final actual = value.keys.toSet();
+    if (actual.difference(expected).isNotEmpty ||
+        expected.difference(actual).isNotEmpty) {
+      throw const FormatException('E2EE backup fields are invalid');
     }
   }
 
@@ -425,7 +766,8 @@ class E2eeManager {
     );
   }
 
-  /// Encrypt plaintext once for every active device owned by [peerUserId].
+  /// Encrypt plaintext once for every active peer device and for the sender's
+  /// other active devices.
   ///
   /// Each returned item matches the backend `e2eeEnvelopes` API shape:
   /// `{recipientUserId, recipientDeviceId, envelope}`.
@@ -437,37 +779,52 @@ class E2eeManager {
   }) async {
     await init();
 
-    final devices = await api.getDevices(peerUserId);
-    devices.sort((a, b) {
-      final left = DateTime.tryParse(a['lastActiveAt'] as String? ?? '')
-              ?.millisecondsSinceEpoch ??
-          0;
-      final right = DateTime.tryParse(b['lastActiveAt'] as String? ?? '')
-              ?.millisecondsSinceEpoch ??
-          0;
-      return right.compareTo(left);
-    });
-
     final envelopes = <Map<String, dynamic>>[];
     final seenDeviceIds = <String>{};
-    for (final device in devices) {
-      final deviceId = device['deviceId']?.toString() ?? '';
-      if (deviceId.isEmpty || !seenDeviceIds.add(deviceId)) continue;
-      final envelope = await _encryptToDeviceEnvelope(
-        sessionId: sessionId,
-        senderDeviceId: senderDeviceId,
-        remoteUserId: peerUserId,
-        recipientDeviceId: deviceId,
-        plaintext: plaintext,
-      );
-      envelopes.add({
-        'recipientUserId': peerUserId,
-        'recipientDeviceId': deviceId,
-        'envelope': envelope,
+    var peerEnvelopeCount = 0;
+    final senderUserId = currentUserId?.trim() ?? '';
+    final recipientUsers = <String>[
+      peerUserId,
+      if (senderUserId.isNotEmpty && senderUserId != peerUserId) senderUserId,
+    ];
+    for (final recipientUserId in recipientUsers) {
+      final devices = await api.getDevices(recipientUserId);
+      devices.sort((a, b) {
+        final left = DateTime.tryParse(a['lastActiveAt'] as String? ?? '')
+                ?.millisecondsSinceEpoch ??
+            0;
+        final right = DateTime.tryParse(b['lastActiveAt'] as String? ?? '')
+                ?.millisecondsSinceEpoch ??
+            0;
+        return right.compareTo(left);
       });
+
+      for (final device in devices) {
+        final deviceId = device['deviceId']?.toString() ?? '';
+        final isCurrentSenderDevice =
+            recipientUserId == senderUserId && deviceId == senderDeviceId;
+        if (deviceId.isEmpty ||
+            isCurrentSenderDevice ||
+            !seenDeviceIds.add(deviceId)) {
+          continue;
+        }
+        final envelope = await _encryptToDeviceEnvelope(
+          sessionId: sessionId,
+          senderDeviceId: senderDeviceId,
+          remoteUserId: recipientUserId,
+          recipientDeviceId: deviceId,
+          plaintext: plaintext,
+        );
+        envelopes.add({
+          'recipientUserId': recipientUserId,
+          'recipientDeviceId': deviceId,
+          'envelope': envelope,
+        });
+        if (recipientUserId == peerUserId) peerEnvelopeCount++;
+      }
     }
 
-    if (envelopes.isEmpty) {
+    if (peerEnvelopeCount == 0) {
       throw Exception('remote user has no active E2EE device');
     }
     return envelopes;

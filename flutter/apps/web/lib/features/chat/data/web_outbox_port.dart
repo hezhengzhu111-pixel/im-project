@@ -1,57 +1,41 @@
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:idb_shim/idb.dart';
+import 'package:crypto/crypto.dart';
 import 'package:im_core/core.dart';
 import 'package:im_shared_features/chat.dart' as shared;
 
+/// Account-scoped, encrypted and indefinitely retryable Web outbox.
 class WebOutboxPort implements shared.OutboxPort {
   WebOutboxPort({
-    required IdbFactory idbFactory,
+    required String accountId,
+    required SecureStoragePort storage,
     required bool Function() isOnline,
-    String dbName = 'im_outbox_shared',
-  })  : _idbFactory = idbFactory,
+  })  : _storage = storage,
         _isOnline = isOnline,
-        _dbName = dbName;
+        _namespace = _accountNamespace(accountId);
 
-  final IdbFactory _idbFactory;
+  final SecureStoragePort _storage;
   final bool Function() _isOnline;
-  final String _dbName;
+  final String _namespace;
   final _eventsController = StreamController<shared.OutboxEvent>.broadcast();
-  Future<Database>? _dbFuture;
   bool _isRetrying = false;
 
-  static const _storeName = 'messages';
-  static const _dbVersion = 1;
+  String get _indexKey => '$_namespace:index';
 
   @override
   Stream<shared.OutboxEvent> get events => _eventsController.stream;
 
   Future<void> initialize() async {
-    await _db();
-  }
-
-  Future<Database> _db() {
-    return _dbFuture ??= _idbFactory.open(
-      _dbName,
-      version: _dbVersion,
-      onUpgradeNeeded: (event) {
-        final db = event.database;
-        if (!db.objectStoreNames.contains(_storeName)) {
-          db.createObjectStore(_storeName, keyPath: 'id');
-        }
-      },
-    );
+    await _readIndex();
   }
 
   @override
   Future<void> enqueue(shared.OutboxMessage message) async {
-    final db = await _db();
     final existing = await _getByClientMessageId(message.clientMessageId);
     if (existing != null) return;
-    final txn = db.transaction(_storeName, idbModeReadWrite);
-    await txn.objectStore(_storeName).put(message.toMap());
-    await txn.completed;
-    _eventsController.add(shared.OutboxEvent(
+    await _save(message);
+    _eventsController.add(const shared.OutboxEvent(
       type: shared.OutboxEventType.messageAdded,
     ));
   }
@@ -59,14 +43,17 @@ class WebOutboxPort implements shared.OutboxPort {
   @override
   Future<int> getFailedCount() async {
     return _countWhere(
-        (message) => message.status == shared.OutboxMessageStatus.failed);
+      (message) => message.status == shared.OutboxMessageStatus.failed,
+    );
   }
 
   @override
   Future<int> getPendingCount() async {
-    return _countWhere((message) =>
-        message.status == shared.OutboxMessageStatus.pending ||
-        message.status == shared.OutboxMessageStatus.retrying);
+    return _countWhere(
+      (message) =>
+          message.status == shared.OutboxMessageStatus.pending ||
+          message.status == shared.OutboxMessageStatus.retrying,
+    );
   }
 
   @override
@@ -82,7 +69,8 @@ class WebOutboxPort implements shared.OutboxPort {
       final toRetry = await _messagesWhere(
         (message) =>
             message.status == shared.OutboxMessageStatus.pending ||
-            message.status == shared.OutboxMessageStatus.failed,
+            message.status == shared.OutboxMessageStatus.failed ||
+            message.status == shared.OutboxMessageStatus.retrying,
       );
       for (final message in toRetry) {
         if (!_isOnline()) break;
@@ -98,34 +86,19 @@ class WebOutboxPort implements shared.OutboxPort {
 
   @override
   Future<void> clearAll() async {
-    final db = await _db();
-    final txn = db.transaction(_storeName, idbModeReadWrite);
-    await txn.objectStore(_storeName).clear();
-    await txn.completed;
+    final index = await _readIndex();
+    for (final id in index) {
+      await _storage.delete(_messageKey(id));
+    }
+    await _storage.delete(_indexKey);
   }
 
-  Future<void> dispose() async {
-    await _eventsController.close();
-    final db = await _dbFuture;
-    db?.close();
-  }
+  Future<void> dispose() => _eventsController.close();
 
   Future<void> _retryOne(
     shared.OutboxMessage message,
     Future<Message?> Function(shared.OutboxMessage message) sender,
   ) async {
-    if (message.retryCount >= message.maxRetries) {
-      final failed = message.copyWith(
-        status: shared.OutboxMessageStatus.failed,
-        lastError: 'max_retries_exceeded',
-      );
-      await _save(failed);
-      _eventsController.add(const shared.OutboxEvent(
-        type: shared.OutboxEventType.messageFailed,
-      ));
-      return;
-    }
-
     final retrying = message.copyWith(
       status: shared.OutboxMessageStatus.retrying,
       retryCount: message.retryCount + 1,
@@ -146,10 +119,10 @@ class WebOutboxPort implements shared.OutboxPort {
         type: shared.OutboxEventType.messageSent,
         message: sent,
       ));
-    } catch (e) {
+    } catch (error) {
       final failed = retrying.copyWith(
         status: shared.OutboxMessageStatus.failed,
-        lastError: shared.RetryableErrorClassifier.safeErrorCode(e),
+        lastError: shared.RetryableErrorClassifier.safeErrorCode(error),
       );
       await _save(failed);
       _eventsController.add(const shared.OutboxEvent(
@@ -159,17 +132,15 @@ class WebOutboxPort implements shared.OutboxPort {
   }
 
   Future<void> _save(shared.OutboxMessage message) async {
-    final db = await _db();
-    final txn = db.transaction(_storeName, idbModeReadWrite);
-    await txn.objectStore(_storeName).put(message.toMap());
-    await txn.completed;
+    await _storage.write(_messageKey(message.id), jsonEncode(message.toMap()));
+    final index = await _readIndex();
+    if (index.add(message.id)) await _writeIndex(index);
   }
 
   Future<void> _delete(String id) async {
-    final db = await _db();
-    final txn = db.transaction(_storeName, idbModeReadWrite);
-    await txn.objectStore(_storeName).delete(id);
-    await txn.completed;
+    await _storage.delete(_messageKey(id));
+    final index = await _readIndex();
+    if (index.remove(id)) await _writeIndex(index);
   }
 
   Future<shared.OutboxMessage?> _getByClientMessageId(
@@ -183,27 +154,62 @@ class WebOutboxPort implements shared.OutboxPort {
     return messages.isEmpty ? null : messages.first;
   }
 
-  Future<int> _countWhere(bool Function(shared.OutboxMessage) predicate) async {
+  Future<int> _countWhere(
+    bool Function(shared.OutboxMessage) predicate,
+  ) async {
     return (await _messagesWhere(predicate)).length;
   }
 
   Future<List<shared.OutboxMessage>> _messagesWhere(
     bool Function(shared.OutboxMessage message) predicate,
   ) async {
-    final db = await _db();
-    final txn = db.transaction(_storeName, idbModeReadOnly);
-    final store = txn.objectStore(_storeName);
     final messages = <shared.OutboxMessage>[];
-    await store.openCursor(autoAdvance: true).forEach((cursor) {
-      final raw = cursor.value;
-      if (raw is! Map) return;
-      final message = shared.OutboxMessage.fromMap(
-        Map<String, dynamic>.from(raw),
-      );
-      if (predicate(message)) messages.add(message);
-    });
-    await txn.completed;
+    for (final id in await _readIndex()) {
+      final raw = await _storage.read(_messageKey(id));
+      if (raw == null) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) continue;
+        final message = shared.OutboxMessage.fromMap(
+          decoded.map((key, value) => MapEntry('$key', value)),
+        );
+        if (predicate(message)) messages.add(message);
+      } catch (_) {
+        // Ignore a corrupt record without exposing its contents.
+      }
+    }
     messages.sort((a, b) => (a.createdAt ?? '').compareTo(b.createdAt ?? ''));
     return messages;
+  }
+
+  Future<Set<String>> _readIndex() async {
+    final raw = await _storage.read(_indexKey);
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List || decoded.any((value) => value is! String)) {
+        return <String>{};
+      }
+      return decoded.cast<String>().toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> _writeIndex(Set<String> index) {
+    final values = index.toList()..sort();
+    return _storage.write(_indexKey, jsonEncode(values));
+  }
+
+  String _messageKey(String id) {
+    return '$_namespace:item:${sha256.convert(utf8.encode(id))}';
+  }
+
+  static String _accountNamespace(String accountId) {
+    final normalized = accountId.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+    return 'im:outbox:web:${sha256.convert(utf8.encode(normalized))}';
   }
 }

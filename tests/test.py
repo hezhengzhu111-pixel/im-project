@@ -316,13 +316,6 @@ def flutter_steps(*, coverage: bool = False, continue_on_error: bool = False) ->
 
 
 def dispatch(args: argparse.Namespace) -> list[StepResult]:
-    # Auto-derive URLs from runtime context if not provided
-    ctx = _get_runtime_context()
-    api_base = args.api_base or ctx.api_base
-    ws_base = args.ws_base or ctx.ws_base
-    db_url = args.db_url or ctx.db_url
-    redis_url = args.redis_url or ctx.redis_url
-
     # New scene-driven commands
     if args.command == "fast":
         # Rust fmt/check/test + Flutter analyze/test + manifest
@@ -371,6 +364,9 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
 
     if args.command == "release":
         # Full + SIT + GO/NO-GO report
+        ctx = _get_runtime_context(args.profile)
+        api_base = args.api_base or ctx.api_base
+        db_url = args.db_url or ctx.db_url
         results = [
             run_step(
                 "Gray gate main-full",
@@ -407,6 +403,9 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
             )
         ]
     if args.command == "gray-release":
+        ctx = _get_runtime_context(args.profile)
+        api_base = args.api_base or ctx.api_base
+        db_url = args.db_url or ctx.db_url
         return [
             run_step(
                 f"Gray gate {args.command}",
@@ -422,6 +421,11 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
             )
         ]
     if args.command == "gray-signoff":
+        ctx = _get_runtime_context(args.profile)
+        api_base = args.api_base or ctx.api_base
+        ws_base = args.ws_base or ctx.ws_base
+        db_url = args.db_url or ctx.db_url
+        redis_url = args.redis_url or ctx.redis_url
         cmd = [
             PYTHON,
             str(TESTS_DIR / "gates" / "gray_gate.py"),
@@ -473,6 +477,18 @@ def dispatch(args: argparse.Namespace) -> list[StepResult]:
         return spring_ai_steps()
     if args.command == "deploy-console":
         return deploy_console_steps()
+    if args.command == "web-windows-e2e":
+        return [
+            run_step(
+                "Real Web-Windows commercial UI gate",
+                [
+                    PYTHON,
+                    str(TESTS_DIR / "e2e" / "web_windows_commercial.py"),
+                ],
+                cwd=ROOT,
+                timeout=3600,
+            )
+        ]
     if args.command in doMAIN_RUNNERS:
         return domain_steps(args.command, args)
     if args.command == "domains":
@@ -506,7 +522,7 @@ def parse_args() -> argparse.Namespace:
             "pr-fast", "main-full", "gray-release", "gray-signoff",  # Legacy
             "rust", "flutter", "coverage", "manifest",
             "e2ee-rust", "rust-bridge", "spring-ai",
-            "deploy-console", "backend-sit",
+            "deploy-console", "backend-sit", "web-windows-e2e",
             "auth", "user", "message", "message-private", "message-group",
             "social", "moments", "file", "push", "e2ee", "websocket",
             "domains",

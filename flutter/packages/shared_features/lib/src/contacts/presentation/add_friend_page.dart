@@ -284,10 +284,13 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
                   },
                 ),
                 const SizedBox(height: ImTokens.layoutItemGap),
-                TextField(
-                  controller: _searchController,
-                  onChanged: _onSearchChanged,
-                  decoration: _searchInputDecoration(loc),
+                Semantics(
+                  identifier: 'im.contacts.add.search',
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: _onSearchChanged,
+                    decoration: _searchInputDecoration(loc),
+                  ),
                 ),
                 if (_selectedUser != null &&
                     !_isCurrentUser(_selectedUser!.id) &&
@@ -299,15 +302,18 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
                         ) ==
                         null) ...[
                   const SizedBox(height: ImTokens.layoutItemGap),
-                  TextField(
-                    controller: _requestMessageController,
-                    decoration: InputDecoration(
-                      hintText: loc.addFriendVerificationHint,
-                      border: const OutlineInputBorder(),
-                      counterText: '',
+                  Semantics(
+                    identifier: 'im.contacts.add.verification',
+                    child: TextField(
+                      controller: _requestMessageController,
+                      decoration: InputDecoration(
+                        hintText: loc.addFriendVerificationHint,
+                        border: const OutlineInputBorder(),
+                        counterText: '',
+                      ),
+                      maxLength: 100,
+                      maxLines: 2,
                     ),
-                    maxLength: 100,
-                    maxLines: 2,
                   ),
                 ],
               ],
@@ -383,8 +389,10 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
                 final incomingRequest =
                     _pendingIncomingRequest(contactsState, user.id);
                 final hasSent = _hasSentRequest(contactsState, user.id);
-                return ListTile(
-                  selected: _selectedUser?.id == user.id,
+                return Semantics(
+                  identifier: 'im.contacts.add.result.$index',
+                  child: ListTile(
+                    selected: _selectedUser?.id == user.id,
                   leading: CircleAvatar(
                     backgroundImage:
                         user.avatar != null ? NetworkImage(user.avatar!) : null,
@@ -412,9 +420,10 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
                       loc,
                     ),
                   ),
-                  onTap: () {
-                    setState(() => _selectedUser = user);
-                  },
+                    onTap: () {
+                      setState(() => _selectedUser = user);
+                    },
+                  ),
                 );
               },
             ),
@@ -473,17 +482,23 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            tooltip: loc.contactsReject,
-            onPressed: () =>
-                _handleIncomingRequest(incomingRequest, accept: false),
-            icon: const Icon(Icons.close),
+          Semantics(
+            identifier: 'im.contacts.request.reject',
+            child: IconButton(
+              tooltip: loc.contactsReject,
+              onPressed: () =>
+                  _handleIncomingRequest(incomingRequest, accept: false),
+              icon: const Icon(Icons.close),
+            ),
           ),
-          IconButton.filledTonal(
-            tooltip: loc.contactsAccept,
-            onPressed: () =>
-                _handleIncomingRequest(incomingRequest, accept: true),
-            icon: const Icon(Icons.check),
+          Semantics(
+            identifier: 'im.contacts.request.accept',
+            child: IconButton.filledTonal(
+              tooltip: loc.contactsAccept,
+              onPressed: () =>
+                  _handleIncomingRequest(incomingRequest, accept: true),
+              icon: const Icon(Icons.check),
+            ),
           ),
         ],
       );
@@ -495,17 +510,20 @@ class _AddFriendPageState extends ConsumerState<AddFriendPage> {
         visualDensity: VisualDensity.compact,
       );
     }
-    return GradientButton(
-      onPressed: _isSending && _selectedUser?.id == user.id
-          ? null
-          : () => _sendRequest(user),
-      child: _isSending && _selectedUser?.id == user.id
-          ? const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Text(loc.addFriendButton),
+    return Semantics(
+      identifier: 'im.contacts.add.request',
+      child: GradientButton(
+        onPressed: _isSending && _selectedUser?.id == user.id
+            ? null
+            : () => _sendRequest(user),
+        child: _isSending && _selectedUser?.id == user.id
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(loc.addFriendButton),
+      ),
     );
   }
 }

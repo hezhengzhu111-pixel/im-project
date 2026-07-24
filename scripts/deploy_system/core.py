@@ -49,8 +49,7 @@ def ensure_runtime(env_file: str | Path | None = None) -> Runtime:
 
 
 def load_runtime(env_file: str | Path | None = None) -> Runtime:
-    """Load an existing runtime config without generating files."""
-    ensure_docker_environment()
+    """Load existing runtime config without mutating state or probing Docker."""
     config = load_config(env_file=env_file)
     from .profile import load_profile, validate_active_profile_security
     validate_active_profile_security(load_profile(os.getenv("IM_DEPLOY_PROFILE", "local")))

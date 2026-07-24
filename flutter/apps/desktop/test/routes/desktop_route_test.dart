@@ -176,6 +176,7 @@ void main() {
         '/login',
         '/register',
         '/chat',
+        '/chat/:sessionId',
         '/contacts',
         '/contacts/add',
         '/groups',

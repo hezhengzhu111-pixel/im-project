@@ -19,7 +19,10 @@ import '../data/outbox_message_id.dart';
 import '../data/sent_message_cache_port.dart';
 import '../data/message_merge_utils.dart';
 
-/// Simplified chat notifier for desktop (no IndexedDB outbox).
+/// Authoritative chat state machine shared by Web, mobile, and desktop.
+///
+/// Persistence and platform behavior are supplied through ports such as
+/// [OutboxPort], [WsClientPort], and [SentMessageCachePort].
 class ChatNotifier extends StateNotifier<ChatState> {
   ChatNotifier(
     this._messageApi,
@@ -862,6 +865,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
             e2eeDeviceId: encryptedDeviceId,
           ));
           _updateMessageStatus(sessionKey, cid, 'PENDING');
+          unawaited(_outbox!.retryAllFailed(_sendOutboxMessage));
         } else {
           final errorMsg = decision.safeMessage ?? e.toString();
           state = state.copyWith(error: errorMsg);
@@ -1007,6 +1011,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
             groupId: groupId,
           ));
           _updateMessageStatus(sessionKey, cid, 'PENDING');
+          unawaited(_outbox!.retryAllFailed(_sendOutboxMessage));
         } else {
           final errorMsg = decision.safeMessage ?? e.toString();
           state = state.copyWith(error: errorMsg);
@@ -1382,6 +1387,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         e2eeDeviceId: msg.e2eeDeviceId,
       ));
       _updateMessageStatus(normalizedKey, msg.id, 'PENDING');
+      await _outbox!.retryAllFailed(_sendOutboxMessage);
       return;
     }
 

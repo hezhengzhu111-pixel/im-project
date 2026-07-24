@@ -8,7 +8,10 @@ pub(crate) const MAX_DEVICE_ID_LEN: usize = 64;
 pub(crate) const MAX_KEY_FIELD_LEN: usize = 1000;
 pub(crate) const MAX_ONE_TIME_KEYS: usize = 200;
 pub(crate) const MAX_BACKUP_LEN: usize = 100_000;
-pub(crate) const MAX_SALT_LEN: usize = 64;
+pub(crate) const BACKUP_SALT_BYTES: usize = 32;
+pub(crate) const BACKUP_NONCE_BYTES: usize = 12;
+pub(crate) const BACKUP_MAC_BYTES: usize = 16;
+pub(crate) const MAX_BACKUP_CIPHERTEXT_BYTES: usize = 64 * 1024;
 
 /// X25519 公钥的字节长度（Signal/X3DH 协议标准）。
 pub(crate) const X25519_KEY_BYTES: usize = 32;
@@ -98,6 +101,54 @@ pub(crate) struct RefillOpkRequest {
     pub one_time_pre_keys: Vec<PreKeyEntry>,
     #[serde(default)]
     pub one_time_pre_key_signatures: Vec<PreKeySignatureEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct UploadKeyBackupRequest {
+    pub device_id: String,
+    pub encrypted_backup: String,
+    pub salt: String,
+    pub backup_version: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EncryptedBackupEnvelope {
+    pub version: i32,
+    pub kdf: BackupKdfDescriptor,
+    pub cipher: BackupCipherDescriptor,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct BackupKdfDescriptor {
+    pub name: String,
+    #[serde(rename = "memoryKiB")]
+    pub memory_kib: i32,
+    pub iterations: i32,
+    pub parallelism: i32,
+    pub hash_length: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackupCipherDescriptor {
+    pub name: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub mac: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyBackupDto {
+    pub source_device_id: String,
+    pub encrypted_backup: String,
+    pub salt: String,
+    pub backup_version: i32,
+    pub backup_format: String,
+    pub updated_at: String,
 }
 
 /// 设备公开信息 DTO。

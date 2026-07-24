@@ -188,6 +188,16 @@ void main() {
       );
       final sessionStore = _MemorySessionStore();
       final api = _FakeE2eeApi()
+        ..devicesByUser['user-a'] = [
+          {
+            'deviceId': 'device-a',
+            'lastActiveAt': '2026-06-19T00:00:03Z',
+          },
+          {
+            'deviceId': 'device-a2',
+            'lastActiveAt': '2026-06-19T00:00:01Z',
+          },
+        ]
         ..devicesByUser['user-b'] = [
           {
             'deviceId': 'device-b1',
@@ -215,6 +225,15 @@ void main() {
           'signedPreKeySignature': 'remote-signature-2',
           'oneTimePreKey': null,
           'oneTimePreKeyId': null,
+        }
+        ..bundlesByUserAndDevice['user-a:device-a2'] = {
+          'deviceId': 'device-a2',
+          'identityKey': 'own-identity-2',
+          'signingIdentityKey': 'own-signing-2',
+          'signedPreKey': 'own-spk-2',
+          'signedPreKeySignature': 'own-signature-2',
+          'oneTimePreKey': null,
+          'oneTimePreKeyId': null,
         };
       final manager = E2eeManager(
         adapter: _FakeE2eeBridge(),
@@ -234,16 +253,21 @@ void main() {
         plaintext: 'hello',
       );
 
-      expect(envelopes, hasLength(2));
+      expect(envelopes, hasLength(3));
       expect(
         envelopes.map((item) => item['recipientDeviceId']),
-        ['device-b1', 'device-b2'],
+        ['device-b1', 'device-b2', 'device-a2'],
+      );
+      expect(
+        envelopes.map((item) => item['recipientUserId']),
+        ['user-b', 'user-b', 'user-a'],
       );
       expect(
         sessionStore.sessions.keys,
         containsAll([
           'p_user-a_user-b::device-a::device-b1',
           'p_user-a_user-b::device-a::device-b2',
+          'p_user-a_user-b::device-a::device-a2',
         ]),
       );
       expect(
@@ -600,7 +624,11 @@ class _FakeE2eeApi extends E2eeApi {
 }
 
 class _MemoryKeyStore extends E2eeKeyStore {
-  _MemoryKeyStore(this.keyMaterial);
+  _MemoryKeyStore(this.keyMaterial)
+      : super(
+          accountId: 'test-account',
+          storage: FakeSecureStoragePort(),
+        );
 
   String? keyMaterial;
   final consumedOtkIds = <int>[];
@@ -624,6 +652,12 @@ class _MemoryKeyStore extends E2eeKeyStore {
 }
 
 class _MemorySessionStore extends E2eeSessionStore {
+  _MemorySessionStore()
+      : super(
+          accountId: 'test-account',
+          storage: FakeSecureStoragePort(),
+        );
+
   _SavedSession? savedSession;
   final sessions = <String, _SavedSession>{};
   final deletedSessionIds = <String>[];
