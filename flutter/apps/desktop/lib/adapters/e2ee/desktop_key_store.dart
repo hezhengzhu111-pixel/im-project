@@ -1,20 +1,32 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:crypto/crypto.dart';
+import 'package:im_core/core.dart';
 import 'package:im_shared_features/e2ee.dart';
 
-/// Desktop implementation of [E2eeKeyStore] using [FlutterSecureStorage].
+/// Desktop implementation of [E2eeKeyStore] using secure storage.
 ///
 /// Replaces the SharedPreferences implementation with OS-level secure
 /// storage (Keychain on macOS, libsecret on Linux, Windows Credential
 /// Manager on Windows) so that E2EE key material is never stored in
 /// plaintext files on disk.
 class DesktopKeyStore implements E2eeKeyStore {
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  DesktopKeyStore({
+    required String accountId,
+    required SecureStoragePort storage,
+  })  : _storage = storage,
+        _namespace = sha256.convert(utf8.encode(accountId)).toString() {
+    if (accountId.trim().isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+  }
+
+  final SecureStoragePort _storage;
+  final String _namespace;
 
   @override
   Future<void> init() async {
-    // FlutterSecureStorage requires no explicit initialisation.
+    // The secure-storage port requires no explicit initialisation.
   }
 
   // ---------------------------------------------------------------------------
@@ -23,11 +35,11 @@ class DesktopKeyStore implements E2eeKeyStore {
 
   @override
   Future<void> saveKeyMaterial(String base64Bundle) async {
-    await _storage.write(key: _kKeyMaterial, value: base64Bundle);
+    await _storage.write(_key(_kKeyMaterial), base64Bundle);
   }
 
   @override
-  Future<String?> getKeyMaterial() => _storage.read(key: _kKeyMaterial);
+  Future<String?> getKeyMaterial() => _storage.read(_key(_kKeyMaterial));
 
   @override
   Future<void> markOneTimePreKeyConsumed(int oneTimePreKeyId) async {
@@ -64,11 +76,11 @@ class DesktopKeyStore implements E2eeKeyStore {
 
   @override
   Future<void> saveDeviceId(String deviceId) async {
-    await _storage.write(key: _kDeviceId, value: deviceId);
+    await _storage.write(_key(_kDeviceId), deviceId);
   }
 
   @override
-  Future<String?> getDeviceId() => _storage.read(key: _kDeviceId);
+  Future<String?> getDeviceId() => _storage.read(_key(_kDeviceId));
 
   // ---------------------------------------------------------------------------
   // Public Bundle
@@ -76,11 +88,11 @@ class DesktopKeyStore implements E2eeKeyStore {
 
   @override
   Future<void> savePublicBundle(String bundleJson) async {
-    await _storage.write(key: _kPublicBundle, value: bundleJson);
+    await _storage.write(_key(_kPublicBundle), bundleJson);
   }
 
   @override
-  Future<String?> getPublicBundle() => _storage.read(key: _kPublicBundle);
+  Future<String?> getPublicBundle() => _storage.read(_key(_kPublicBundle));
 
   // ---------------------------------------------------------------------------
   // Clear
@@ -88,16 +100,16 @@ class DesktopKeyStore implements E2eeKeyStore {
 
   @override
   Future<void> clearKeyMaterial() async {
-    await _storage.delete(key: _kKeyMaterial);
-    await _storage.delete(key: _kPublicBundle);
+    await _storage.delete(_key(_kKeyMaterial));
+    await _storage.delete(_key(_kPublicBundle));
   }
 
   @override
   Future<void> clearAll() async {
     // Delete only our own keys to avoid wiping unrelated entries.
-    await _storage.delete(key: _kKeyMaterial);
-    await _storage.delete(key: _kDeviceId);
-    await _storage.delete(key: _kPublicBundle);
+    await _storage.delete(_key(_kKeyMaterial));
+    await _storage.delete(_key(_kDeviceId));
+    await _storage.delete(_key(_kPublicBundle));
   }
 
   @override
@@ -113,4 +125,6 @@ class DesktopKeyStore implements E2eeKeyStore {
   static const _kKeyMaterial = '${_kPrefix}material';
   static const _kDeviceId = '${_kPrefix}device_id';
   static const _kPublicBundle = '${_kPrefix}public_bundle';
+
+  String _key(String key) => 'e2ee:account:$_namespace:$key';
 }

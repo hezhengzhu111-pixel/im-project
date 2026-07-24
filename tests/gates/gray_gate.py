@@ -5,15 +5,20 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import shutil
+import socket
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR / "common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from gate_common import ROOT, REPORT_DIR, run_step, skip_step, write_gate_reports
 from workspace import ensure_work_workspace, setup_isolated_env
+from deploy_system.flutter_codegen import generate_flutter_core_code
 
 
 PYTHON = sys.executable
@@ -59,9 +64,14 @@ def _ensure_runtime_compose() -> list:
                 critical=True,
             )
         ]
+    # Use imctl entry point to generate runtime compose
     result = run_step(
         "Generate runtime compose",
-        [PYTHON, str(ROOT / "scripts" / "init.py"), "--runtime-only"],
+        [
+            PYTHON,
+            str(ROOT / "scripts" / "imctl.py"),
+            "advanced", "doctor",
+        ],
         cwd=ROOT,
         timeout=120,
     )
@@ -80,6 +90,8 @@ def _ensure_runtime_compose() -> list:
 
 def _compose_base(env: dict[str, str] | None = None) -> list[str]:
     """Build docker compose base command using generated runtime compose."""
+    # Ensure runtime compose exists
+    _ensure_runtime_compose()
     return [
         "docker", "compose",
         "-f", str(RUNTIME_COMPOSE),
@@ -115,6 +127,10 @@ def flutter_fast(env: dict[str, str] | None = None) -> list:
     if env is None:
         env = setup_isolated_env()
     results = []
+
+    # All Flutter targets depend on im_core, which requires generated code.
+    generate_flutter_core_code(FLUTTER_WORK_DIR / "packages" / "core", env=env)
+
     for name, rel in FLUTTER_TARGETS:
         target = FLUTTER_WORK_DIR / rel
         if not target.exists():
@@ -147,18 +163,57 @@ def manifest_fast() -> list:
     ]
 
 
+def spring_ai_fast() -> list:
+    return [
+        run_step(
+            "Spring AI tests",
+            [PYTHON, str(TESTS_DIR / "test.py"), "spring-ai"],
+            cwd=ROOT,
+            timeout=1200,
+        )
+    ]
+
+
+def deploy_console_fast() -> list:
+    return [
+        run_step(
+            "Deploy console tests",
+            [PYTHON, str(TESTS_DIR / "test.py"), "deploy-console"],
+            cwd=ROOT,
+            timeout=300,
+        )
+    ]
+
+
+def _available_tcp_ports(count: int) -> list[str]:
+    """Select distinct currently available loopback ports for an isolated gate."""
+    sockets: list[socket.socket] = []
+    try:
+        for _ in range(count):
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            sockets.append(server)
+        return [str(server.getsockname()[1]) for server in sockets]
+    finally:
+        for server in sockets:
+            server.close()
+
+
 def main_full_dependency_env() -> dict[str, str]:
-    mysql_port = os.environ.get("IM_MAIN_FULL_MYSQL_PORT", "13306")
-    redis_port = os.environ.get("IM_MAIN_FULL_REDIS_PORT", "16379")
-    mysql_password = os.environ.get("MYSQL_ROOT_PASSWORD")
-    redis_password = os.environ.get("REDIS_PASSWORD")
-    if not mysql_password:
-        raise SystemExit("MYSQL_ROOT_PASSWORD environment variable is not set")
-    if not redis_password:
-        raise SystemExit("REDIS_PASSWORD environment variable is not set")
+    # Get runtime context for auto-derived URLs
+    ctx = _get_runtime_context()
+    default_mysql_port, default_redis_port = _available_tcp_ports(2)
+    mysql_port = os.environ.get("IM_MAIN_FULL_MYSQL_PORT", default_mysql_port)
+    redis_port = os.environ.get("IM_MAIN_FULL_REDIS_PORT", default_redis_port)
+    mysql_password = ctx.mysql_root_password
+    redis_password = ctx.redis_password
     mysql_url = f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db"
-    redis_url = f"redis://:{redis_password}@127.0.0.1:{redis_port}/0"
+    redis_url = f"redis://default:{redis_password}@127.0.0.1:{redis_port}/0"
     return {
+        "APP_ENV": "test",
+        "IM_ENV": "test",
+        "IM_VERIFICATION_SMS_WEBHOOK_URL": "",
+        "IM_VERIFICATION_EMAIL_WEBHOOK_URL": "",
         "COMPOSE_PROJECT_NAME": os.environ.get("IM_MAIN_FULL_COMPOSE_PROJECT", "im-main-full-gate"),
         "MYSQL_PORT": mysql_port,
         "REDIS_PORT": redis_port,
@@ -180,38 +235,70 @@ def main_full_dependency_env() -> dict[str, str]:
 
 
 def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
-    mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", "13307")
-    redis_port = os.environ.get("IM_GRAY_REDIS_PORT", "16380")
-    api_port = os.environ.get("IM_GRAY_API_PORT", "18082")
-    mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD")
-    redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD")
-    if not mysql_password:
-        raise SystemExit("IM_GRAY_MYSQL_ROOT_PASSWORD environment variable is not set")
-    if not redis_password:
-        raise SystemExit("IM_GRAY_REDIS_PASSWORD environment variable is not set")
-    internal_secret = os.environ.get(
-        "IM_GRAY_INTERNAL_SECRET",
-        "im-internal-secret-im-internal-secret-im-internal-secret-im",
+    ctx = _get_runtime_context()
+    (
+        default_mysql_port,
+        default_redis_port,
+        default_group_hot_port,
+        default_private_hot_port,
+        default_api_port,
+        default_im_server_port,
+        default_spring_ai_port,
+        default_frontend_port,
+        default_admin_port,
+    ) = _available_tcp_ports(9)
+    mysql_port = os.environ.get("IM_GRAY_MYSQL_PORT", default_mysql_port)
+    redis_port = os.environ.get("IM_GRAY_REDIS_PORT", default_redis_port)
+    group_hot_port = os.environ.get("IM_GRAY_GROUP_HOT_PORT", default_group_hot_port)
+    private_hot_port = os.environ.get("IM_GRAY_PRIVATE_HOT_PORT", default_private_hot_port)
+    api_port = os.environ.get("IM_GRAY_API_PORT", default_api_port)
+    im_server_port = os.environ.get("IM_GRAY_IM_SERVER_PORT", default_im_server_port)
+    spring_ai_port = os.environ.get("IM_GRAY_SPRING_AI_PORT", default_spring_ai_port)
+    frontend_port = os.environ.get("IM_GRAY_FRONTEND_PORT", default_frontend_port)
+    admin_port = os.environ.get("IM_GRAY_ADMIN_PORT", default_admin_port)
+    mysql_password = os.environ.get("IM_GRAY_MYSQL_ROOT_PASSWORD") or ctx.mysql_root_password
+    redis_password = os.environ.get("IM_GRAY_REDIS_PASSWORD") or ctx.redis_password
+    project_name = os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate")
+    internal_secret = (
+        os.environ.get("IM_GRAY_INTERNAL_SECRET")
+        or os.environ.get("IM_INTERNAL_SECRET")
+        or secrets.token_urlsafe(64)
     )
     resolved_base_url = os.environ.get("IM_GRAY_API_BASE", base_url)
-    if resolved_base_url == "http://localhost:8082":
-        resolved_base_url = f"http://localhost:{api_port}"
+    if resolved_base_url in {"http://localhost:8082", "http://127.0.0.1:8082"}:
+        resolved_base_url = f"http://127.0.0.1:{api_port}"
     resolved_db_url = os.environ.get(
         "IM_GRAY_DB_URL",
         db_url
         if "127.0.0.1:3306" not in db_url and "localhost:3306" not in db_url
         else f"mysql://root:{mysql_password}@127.0.0.1:{mysql_port}/service_message_service_db",
     )
-    redis_url = f"redis://:{redis_password}@127.0.0.1:{redis_port}/0"
+    encoded_redis_password = quote(redis_password, safe="")
+    redis_url = f"redis://default:{encoded_redis_password}@127.0.0.1:{redis_port}/0"
+    private_hot_container_url = (
+        f"redis://default:{encoded_redis_password}@im-redis-private-hot:6379/0"
+    )
+    group_hot_container_url = (
+        f"redis://default:{encoded_redis_password}@im-redis-group-hot:6379/0"
+    )
     return {
-        "COMPOSE_PROJECT_NAME": os.environ.get("IM_GRAY_COMPOSE_PROJECT", "im-gray-release-gate"),
+        "IM_DEPLOY_PROFILE": "sit",
+        "COMPOSE_PROJECT_NAME": project_name,
+        "GLOBAL_DOCKER_NETWORK": f"{project_name}-im-network",
         "MYSQL_PORT": mysql_port,
         "REDIS_PORT": redis_port,
-        "API_SERVER_PORT": api_port,
+        "REDIS_GROUP_HOT_PORT": group_hot_port,
+        "REDIS_PRIVATE_HOT_PORT": private_hot_port,
+        "GATEWAY_PORT": api_port,
+        "IM_SERVER_PORT": im_server_port,
+        "SPRING_AI_PORT": spring_ai_port,
+        "FRONTEND_PORT": frontend_port,
+        "ADMIN_SERVER_PORT": admin_port,
         "MYSQL_ROOT_PASSWORD": mysql_password,
         "REDIS_PASSWORD": redis_password,
         "IM_INTERNAL_SECRET": internal_secret,
-        "IM_MYSQL_CONTAINER": f"{os.environ.get('IM_GRAY_COMPOSE_PROJECT', 'im-gray-release-gate')}-mysql-1",
+        "IM_MYSQL_CONTAINER": f"{project_name}-im-mysql-1",
+        "IM_REDIS_CONTAINER": f"{project_name}-im-redis-1",
         "IM_API_BASE": resolved_base_url,
         "IM_DB_URL": resolved_db_url,
         "MYSQL_URL": resolved_db_url,
@@ -220,9 +307,12 @@ def gray_release_env(base_url: str, db_url: str) -> dict[str, str]:
         "IM_CACHE_REDIS_URL": redis_url,
         "IM_HOT_REDIS_URL": redis_url,
         "IM_PRIVATE_HOT_REDIS_URL": redis_url,
-        "IM_PRIVATE_HOT_REDIS_URLS": redis_url,
+        # These plural URLs are substituted directly into the Compose service
+        # environment. They must therefore use Docker DNS, not the host ports
+        # consumed by the SIT scripts running on Windows.
+        "IM_PRIVATE_HOT_REDIS_URLS": private_hot_container_url,
         "IM_GROUP_HOT_REDIS_URL": redis_url,
-        "IM_GROUP_HOT_REDIS_URLS": redis_url,
+        "IM_GROUP_HOT_REDIS_URLS": group_hot_container_url,
         "IM_PRIVATE_EVENT_REDIS_URL": redis_url,
         "IM_GROUP_EVENT_REDIS_URL": redis_url,
         "IM_ROUTE_REDIS_URL": redis_url,
@@ -243,28 +333,40 @@ def dependency_steps(env: dict[str, str]) -> list:
         return init_results
     compose = _compose_base(env)
     results = list(init_results)
-    results.append(
-        run_step(
-            "Main Full dependencies up",
-            [*compose, "up", "-d", "im-mysql", "im-redis"],
-            cwd=ROOT,
-            timeout=600,
-            env=env,
-        )
+    cleanup = run_step(
+        "Main Full dependencies cleanup",
+        [*compose, "down", "--remove-orphans", "--volumes"],
+        cwd=ROOT,
+        timeout=300,
+        env=env,
     )
-    results.append(
-        run_step(
-            "Main Full mysql bootstrap",
-            [PYTHON, str(TESTS_SIT / "sit_mysql_bootstrap.py")],
-            cwd=ROOT,
-            timeout=180,
-            env=env,
-        )
+    results.append(cleanup)
+    if cleanup.status == "FAIL":
+        return results
+    dependencies_up = run_step(
+        "Main Full dependencies up",
+        [*compose, "up", "-d", "im-mysql", "im-redis"],
+        cwd=ROOT,
+        timeout=600,
+        env=env,
     )
+    results.append(dependencies_up)
+    if dependencies_up.status == "FAIL":
+        return results
+    bootstrap = run_step(
+        "Main Full mysql bootstrap",
+        [PYTHON, str(TESTS_SIT / "sit_mysql_bootstrap.py")],
+        cwd=ROOT,
+        timeout=180,
+        env=env,
+    )
+    results.append(bootstrap)
+    if bootstrap.status == "FAIL":
+        return results
     results.append(
         run_step(
             "Main Full migrations",
-            [*compose, "run", "--rm", "im-db-migrate"],
+            [PYTHON, str(ROOT / "scripts" / "imctl.py"), "advanced", "db", "migrate"],
             cwd=ROOT,
             timeout=300,
             env=env,
@@ -276,40 +378,71 @@ def dependency_steps(env: dict[str, str]) -> list:
 def pr_fast() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    return rust_fast(env) + flutter_fast(env) + manifest_fast()
+    return (
+        rust_fast(env)
+        + flutter_fast(env)
+        + spring_ai_fast()
+        + deploy_console_fast()
+        + manifest_fast()
+    )
 
 
 def main_full() -> list:
     ensure_work_workspace()
     env = setup_isolated_env()
-    results = rust_fast(env) + flutter_fast(env) + manifest_fast()
-    dep_env = {**env, **main_full_dependency_env()}
-    results.extend(dependency_steps(dep_env))
-    results.append(
-        run_step(
-            "api-server integration tests",
-            [
-                "cargo",
-                "test",
-                "-p",
-                "api-server",
-                "--features",
-                "integration-tests",
-                "--tests",
-                "--",
-                "--test-threads=1",
-            ],
-            cwd=RUST_WORK_DIR,
-            timeout=1800,
-            env=dep_env,
-        )
+    results = (
+        rust_fast(env)
+        + flutter_fast(env)
+        + spring_ai_fast()
+        + deploy_console_fast()
+        + manifest_fast()
     )
+    dep_env = {**env, **main_full_dependency_env()}
+    dependencies = dependency_steps(dep_env)
+    results.extend(dependencies)
+    if any(result.status == "FAIL" for result in dependencies):
+        results.append(
+            skip_step(
+                "api-server integration tests",
+                "main-full dependencies failed; integration tests were not run",
+                critical=True,
+            )
+        )
+    else:
+        results.append(
+            run_step(
+                "api-server integration tests",
+                [
+                    "cargo",
+                    "test",
+                    "-p",
+                    "api-server",
+                    "--features",
+                    "integration-tests",
+                    "--tests",
+                    "--",
+                    "--test-threads=1",
+                ],
+                cwd=RUST_WORK_DIR,
+                timeout=1800,
+                env=dep_env,
+            )
+        )
     results.append(
         run_step(
             "Coverage gate",
             [PYTHON, str(TESTS_GATES / "coverage_gate.py")],
             cwd=ROOT,
             timeout=7200,
+        )
+    )
+    results.append(
+        run_step(
+            "Main Full dependencies final cleanup",
+            [*_compose_base(dep_env), "down", "--remove-orphans", "--volumes"],
+            cwd=ROOT,
+            timeout=300,
+            env=dep_env,
         )
     )
     return results
@@ -323,24 +456,31 @@ def gray_release(base_url: str, db_url: str) -> list:
     if shutil.which("docker") is None:
         results.append(skip_step("Docker compose SIT", "docker is not available; gray-release critical step NOT RUN", critical=True))
         return results
-    results.append(
-        run_step(
-            "P1 SIT gate",
-            [
-                PYTHON,
-                str(TESTS_SIT / "p1_sit_gate.py"),
-                "--base-url",
-                gray_base_url,
-                "--db-url",
-                gray_db_url,
-            ],
-            cwd=ROOT,
-            timeout=7200,
-            env=gray_env,
-        )
+    p1_result = run_step(
+        "P1 SIT gate",
+        [
+            PYTHON,
+            str(TESTS_SIT / "p1_sit_gate.py"),
+            "--base-url",
+            gray_base_url,
+            "--db-url",
+            gray_db_url,
+        ],
+        cwd=ROOT,
+        timeout=7200,
+        env=gray_env,
     )
-    results.append(
-        run_step(
+    results.append(p1_result)
+    if p1_result.status == "FAIL":
+        results.append(
+            skip_step(
+                "Backend full API SIT",
+                "P1 SIT failed; backend API SIT was not run against an unhealthy stack",
+                critical=True,
+            )
+        )
+    else:
+        results.append(run_step(
             "Backend full API SIT",
             [
                 PYTHON,
@@ -351,9 +491,19 @@ def gray_release(base_url: str, db_url: str) -> list:
                 gray_env["IM_INTERNAL_SECRET"],
                 "--mysql-root-password",
                 gray_env["MYSQL_ROOT_PASSWORD"],
+                "--redis-container",
+                gray_env["IM_REDIS_CONTAINER"],
             ],
             cwd=ROOT,
             timeout=3600,
+            env=gray_env,
+        ))
+    results.append(
+        run_step(
+            "Gray release stack cleanup",
+            [*_compose_base(gray_env), "down", "--remove-orphans", "--volumes"],
+            cwd=ROOT,
+            timeout=600,
             env=gray_env,
         )
     )
@@ -507,38 +657,46 @@ def gray_signoff(
     return results
 
 
+def _get_runtime_context():
+    """Get runtime context from deployment system."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from deploy_system.context import load_context
+    return load_context()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["pr-fast", "main-full", "gray-release", "gray-signoff"], required=True)
     parser.add_argument("--write-report", default=str(ROOT / "build" / "reports" / "gray-gate-report.md"))
-    parser.add_argument("--base-url", default=os.environ.get("IM_API_BASE", "http://localhost:8082"))
-    parser.add_argument(
-        "--db-url",
-        default=os.environ.get(
-            "IM_DB_URL",
-            "mysql://root:root123@127.0.0.1:3306/service_message_service_db",
-        ),
-    )
+    parser.add_argument("--base-url", default=None, help="API base URL (auto-derived if not set)")
+    parser.add_argument("--db-url", default=None, help="Database URL (auto-derived if not set)")
     parser.add_argument("--env", default="local-gray", help="Gray environment name")
-    parser.add_argument("--ws-base", default=os.environ.get("IM_WS_BASE", ""), help="WebSocket base URL")
-    parser.add_argument("--redis-url", default=os.environ.get("REDIS_URL", ""), help="Redis URL")
+    parser.add_argument("--ws-base", default=None, help="WebSocket base URL (auto-derived if not set)")
+    parser.add_argument("--redis-url", default=None, help="Redis URL (auto-derived if not set)")
     parser.add_argument("--operator", default=os.environ.get("USER", "unknown"), help="Operator name")
     parser.add_argument("--continue-on-error", action="store_true", help="Continue on error")
     args = parser.parse_args()
+
+    # Auto-derive URLs from runtime context if not provided
+    ctx = _get_runtime_context()
+    base_url = args.base_url or ctx.api_base
+    db_url = args.db_url or ctx.db_url
+    ws_base = args.ws_base or ctx.ws_base
+    redis_url = args.redis_url or ctx.redis_url
 
     if args.mode == "pr-fast":
         results = pr_fast()
     elif args.mode == "main-full":
         results = main_full()
     elif args.mode == "gray-release":
-        results = gray_release(args.base_url, args.db_url)
+        results = gray_release(base_url, db_url)
     elif args.mode == "gray-signoff":
         results = gray_signoff(
             env=args.env,
-            api_base=args.base_url,
-            ws_base=args.ws_base,
-            db_url=args.db_url,
-            redis_url=args.redis_url,
+            api_base=base_url,
+            ws_base=ws_base,
+            db_url=db_url,
+            redis_url=redis_url,
             operator=args.operator,
             continue_on_error=args.continue_on_error,
         )

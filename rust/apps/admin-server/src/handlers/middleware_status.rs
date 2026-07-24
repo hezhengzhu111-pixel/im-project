@@ -1,6 +1,5 @@
 use axum::{extract::State, Json};
 use serde_json::{json, Value};
-use sqlx::Row;
 
 use crate::error::AppError;
 use crate::AppState;

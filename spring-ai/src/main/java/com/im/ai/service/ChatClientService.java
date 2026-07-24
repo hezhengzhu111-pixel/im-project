@@ -4,17 +4,22 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
+import java.util.Locale;
 
 @Service
 public class ChatClientService {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ChatClientService.class);
+
     private static final Map<String, String> PROVIDER_BASE_URLS = Map.of(
             "deepseek", "https://api.deepseek.com",
             "openai", "https://api.openai.com",
-            "minimax", "https://api.minimax.chat"
+            "minimax", "https://api.minimax.io"
     );
 
     public ChatClientService() {
@@ -25,11 +30,15 @@ public class ChatClientService {
     }
 
     public ChatClient forUser(String provider, String apiKey, String modelName) {
-        String baseUrl = PROVIDER_BASE_URLS.getOrDefault(
-                provider.toLowerCase(), "https://api.deepseek.com");
+        String normalizedProvider = provider == null
+                ? ""
+                : provider.trim().toLowerCase(Locale.ROOT);
+        String baseUrl = PROVIDER_BASE_URLS.get(normalizedProvider);
+        if (baseUrl == null) {
+            throw new IllegalArgumentException("unsupported AI provider");
+        }
 
-        System.out.println("[ChatClientService] provider=" + provider + " baseUrl=" + baseUrl
-                + " keyLen=" + (apiKey != null ? apiKey.length() : 0));
+        LOG.debug("Creating isolated AI client provider={}", normalizedProvider);
 
         var api = OpenAiApi.builder()
                 .baseUrl(baseUrl)
@@ -41,7 +50,7 @@ public class ChatClientService {
                 .maxTokens(4096);
 
         optionsBuilder.model(modelName != null && !modelName.isBlank()
-                ? modelName : getDefaultModel(provider));
+                ? modelName : getDefaultModel(normalizedProvider));
 
         var chatModel = OpenAiChatModel.builder()
                 .openAiApi(api)
@@ -52,11 +61,11 @@ public class ChatClientService {
     }
 
     private static String getDefaultModel(String provider) {
-        return switch (provider.toLowerCase()) {
+        return switch (provider.toLowerCase(Locale.ROOT)) {
             case "deepseek" -> "deepseek-chat";
-            case "minimax" -> "abab6.5s-chat";
+            case "minimax" -> "MiniMax-M2.7";
             case "openai" -> "gpt-4o-mini";
-            default -> "deepseek-chat";
+            default -> throw new IllegalArgumentException("unsupported AI provider");
         };
     }
 }

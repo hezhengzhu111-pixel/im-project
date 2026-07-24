@@ -1,39 +1,75 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "integration-tests")]
 
-use api_server_rs::config::AppConfig;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use im_common::auth::Claims;
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use serde_json::json;
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+static ACCESS_TOKEN: OnceCell<String> = OnceCell::const_new();
+
 async fn test_app() -> axum::Router {
-    api_server_rs::web::create_test_app().await
+    let app = api_server_rs::web::create_test_app().await;
+    ACCESS_TOKEN.get_or_init(|| register_and_login(&app)).await;
+    app
 }
 
-fn issue_access_token(user_id: i64, username: &str) -> String {
-    let config = AppConfig::from_env();
-    let claims = Claims {
-        user_id,
-        username: username.to_string(),
-        typ: "access".to_string(),
-        jti: Some(Uuid::new_v4().to_string()),
-        sub: Some(username.to_string()),
-        iat: Some(1_000_000),
-        exp: 9_999_999_999,
-    };
-    encode(
-        &Header::new(Algorithm::HS512),
-        &claims,
-        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
-    )
-    .expect("encode test token")
+async fn register_and_login(app: &axum::Router) -> String {
+    let username = format!(
+        "rt{:0>13}",
+        Uuid::new_v4().as_u64_pair().0 % 1_000_000_000_000_000
+    );
+    let password = "Test1234";
+    let register_request = Request::builder()
+        .uri("/api/user/register")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "username": username,
+                "password": password,
+                "nickname": "RouteTester"
+            }))
+            .expect("serialize register request"),
+        ))
+        .expect("build register request");
+    let register_response = app
+        .clone()
+        .oneshot(register_request)
+        .await
+        .expect("register route test user");
+    assert_eq!(register_response.status(), StatusCode::OK);
+
+    let login_request = Request::builder()
+        .uri("/api/user/login")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({"username": username, "password": password}))
+                .expect("serialize login request"),
+        ))
+        .expect("build login request");
+    let login_response = app
+        .clone()
+        .oneshot(login_request)
+        .await
+        .expect("login route test user");
+    assert_eq!(login_response.status(), StatusCode::OK);
+    let bytes = to_bytes(login_response.into_body(), 1_000_000)
+        .await
+        .expect("read login response");
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("parse login response");
+    payload["data"]["token"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .expect("login response has access token")
+        .to_string()
 }
 
 fn authed_request(method: &str, uri: &str) -> Request<Body> {
-    let token = issue_access_token(1, "test_user");
+    let token = ACCESS_TOKEN.get().expect("route test token is initialized");
     Request::builder()
         .uri(uri)
         .method(method)

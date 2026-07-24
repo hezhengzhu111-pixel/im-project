@@ -32,6 +32,31 @@ mod tests {
             .collect()
     }
 
+    fn valid_backup() -> UploadKeyBackupRequest {
+        let encrypted_backup = serde_json::json!({
+            "version": 1,
+            "kdf": {
+                "name": "argon2id",
+                "memoryKiB": 19 * 1024,
+                "iterations": 2,
+                "parallelism": 1,
+                "hashLength": 32
+            },
+            "cipher": {
+                "name": "aes-256-gcm",
+                "nonce": B64.encode([0x11u8; BACKUP_NONCE_BYTES]),
+                "ciphertext": B64.encode([0x22u8; 128]),
+                "mac": B64.encode([0x33u8; BACKUP_MAC_BYTES])
+            }
+        });
+        UploadKeyBackupRequest {
+            device_id: "test-device-001".to_string(),
+            encrypted_backup: encrypted_backup.to_string(),
+            salt: B64.encode([0x44u8; BACKUP_SALT_BYTES]),
+            backup_version: 1,
+        }
+    }
+
     fn valid_bundle() -> UploadBundleRequest {
         let keys = vec![PreKeyEntry {
             id: 0,
@@ -54,6 +79,53 @@ mod tests {
     fn valid_bundle_passes() {
         let bundle = valid_bundle();
         assert!(validate_bundle(&bundle).is_ok());
+    }
+
+    #[test]
+    fn valid_encrypted_backup_passes() {
+        let result = validate_backup_request(&valid_backup());
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn backup_rejects_weak_or_changed_kdf_parameters() {
+        let mut backup = valid_backup();
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(&backup.encrypted_backup).expect("valid test envelope");
+        envelope["kdf"]["memoryKiB"] = serde_json::json!(8);
+        backup.encrypted_backup = envelope.to_string();
+
+        let error = validate_backup_request(&backup).expect_err("weak KDF must fail");
+        assert!(
+            matches!(error, AppError::BadRequest(ref message) if message == "unsupported backup KDF"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn backup_rejects_context_and_version_errors() {
+        let mut backup = valid_backup();
+        backup.device_id = " ".to_string();
+        assert!(validate_backup_request(&backup).is_err());
+
+        let mut backup = valid_backup();
+        backup.backup_version = 2;
+        assert!(validate_backup_request(&backup).is_err());
+
+        let mut backup = valid_backup();
+        backup.salt = B64.encode([0x44u8; 16]);
+        assert!(validate_backup_request(&backup).is_err());
+    }
+
+    #[test]
+    fn backup_rejects_malformed_authenticated_cipher_fields() {
+        let mut backup = valid_backup();
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(&backup.encrypted_backup).expect("valid test envelope");
+        envelope["cipher"]["mac"] = serde_json::json!(B64.encode([0x33u8; 8]));
+        backup.encrypted_backup = envelope.to_string();
+
+        assert!(validate_backup_request(&backup).is_err());
     }
 
     #[test]
@@ -266,15 +338,10 @@ mod tests {
     // ---- one_time_pre_key_signatures ----
 
     #[test]
-    fn missing_one_time_pre_key_signature_rejected() {
+    fn omitted_one_time_pre_key_signatures_are_supported() {
         let mut bundle = valid_bundle();
         bundle.one_time_pre_key_signatures.clear();
-        let err = validate_bundle(&bundle).unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("one_time_pre_key_signatures count mismatch"),
-            "got: {msg}"
-        );
+        assert!(validate_bundle(&bundle).is_ok());
     }
 
     #[test]

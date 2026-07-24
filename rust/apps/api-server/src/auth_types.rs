@@ -22,6 +22,10 @@ pub(crate) struct TokenPairDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RefreshResponseDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
     pub expires_in_ms: Option<i64>,
     pub refresh_expires_in_ms: Option<i64>,
     pub authenticated: bool,
@@ -257,6 +261,8 @@ pub(crate) struct Claims {
     pub(crate) jti: String,
     pub(crate) sub: String,
     pub(crate) iat: i64,
+    #[serde(rename = "iatMs", default)]
+    pub(crate) issued_at_ms: Option<i64>,
     pub(crate) exp: i64,
     /// Whether the token was issued with rememberMe=true.
     /// Used to preserve long-lived refresh across token rotation.

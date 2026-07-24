@@ -50,6 +50,12 @@ class _FakeStoragePort implements StoragePort {
 
 class _FakeHttpClientPort implements HttpClientPort {
   @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {}
+
+  @override
   Future<ApiResponse<T>> get<T>(
     String path, {
     Map<String, dynamic>? queryParameters,
@@ -111,6 +117,12 @@ class _FakeWsClientPort implements WsClientPort {
   Future<void> reconnect() async {}
   @override
   void send(Map<String, dynamic> message) {}
+
+  @override
+  void dispose() {
+    _eventsController.close();
+    _connectionStateController.close();
+  }
 }
 
 class _FakeE2eeBridge extends E2eeBridge {

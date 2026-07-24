@@ -33,6 +33,15 @@ class FakeWsEvent implements WsEvent {
 class FakeHttpClientPort implements HttpClientPort {
   /// All recorded calls as (method, path, body).
   final List<(String method, String path, dynamic body)> requests = [];
+  String? authToken;
+
+  @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {
+    authToken = token;
+  }
 
   /// Optional callback for GET requests.
   Future<ApiResponse<T>> Function<T>(

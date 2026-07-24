@@ -3,6 +3,8 @@
 
 // Core
 export 'platform_providers.dart';
+export 'rust_bridge_init_provider.dart';
+export 'rust_bridge_warmup.dart';
 export '../config/app_config_provider.dart';
 export '../network/network_providers.dart';
 export '../network/network_status_provider.dart';
@@ -12,7 +14,6 @@ export '../error/error_notifier.dart';
 // Features
 export '../../features/auth/presentation/auth_providers.dart';
 export '../../features/chat/presentation/chat_providers.dart';
-export '../../features/chat/data/file_providers.dart';
 export '../../features/contacts/presentation/contacts_providers.dart';
 export '../../features/moments/presentation/moments_providers.dart';
 export '../../features/settings/presentation/settings_providers.dart';

@@ -30,7 +30,7 @@ tests/domains/
 ```bash
 python tests/test.py auth --base-url http://localhost:8082
 python tests/test.py message-private --base-url http://localhost:8082
-python tests/test.py e2ee --base-url http://localhost:8082 --db-url mysql://root:root123@127.0.0.1:3306/service_message_service_db
+python tests/test.py e2ee --base-url http://localhost:8082 --db-url mysql://root:<password>@127.0.0.1:3306/service_message_service_db
 python tests/test.py websocket --base-url http://localhost:8082 --ws-base ws://localhost:8083
 ```
 

@@ -1,101 +1,103 @@
-import 'package:idb_shim/idb_browser.dart';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:im_core/core.dart';
 import 'e2ee_sent_message_cache.dart';
 
-/// IndexedDB implementation of [SentMessageCacheStorage].
-class IdbSentMessageCacheStorage implements SentMessageCacheStorage {
-  IdbSentMessageCacheStorage(
-      {required this.dbName, this.storeName = 'e2ee_sent_cache'});
+/// Account-scoped encrypted storage for the Web sent-message plaintext cache.
+class SecureSentMessageCacheStorage implements SentMessageCacheStorage {
+  SecureSentMessageCacheStorage({
+    required String accountId,
+    required SecureStoragePort storage,
+  })  : _storage = storage,
+        _namespace = _accountNamespace(accountId);
 
-  final String dbName;
-  final String storeName;
+  final SecureStoragePort _storage;
+  final String _namespace;
 
-  Database? _db;
-
-  Future<Database> _getDatabase() async {
-    if (_db != null) return _db!;
-
-    final factory = getIdbFactory()!;
-    _db = await factory.open(
-      dbName,
-      version: 1,
-      onUpgradeNeeded: (event) {
-        final db = event.database;
-        if (!db.objectStoreNames.contains(storeName)) {
-          db.createObjectStore(storeName);
-        }
-      },
-    );
-    return _db!;
-  }
+  String get _indexKey => '$_namespace:sent:index';
 
   @override
   Future<void> write(String key, Map<String, dynamic> value) async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadWrite);
-    final store = txn.objectStore(storeName);
-    await store.put(value, key);
-    await txn.completed;
+    await _storage.write(_storageKey(key), jsonEncode(value));
+    final index = await _readIndex();
+    if (index.add(key)) await _writeIndex(index);
   }
 
   @override
   Future<Map<String, dynamic>?> read(String key) async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadOnly);
-    final store = txn.objectStore(storeName);
-    final result = await store.getObject(key);
-    await txn.completed;
-
-    if (result == null) return null;
-    if (result is Map) {
-      return Map<String, dynamic>.from(result);
+    final raw = await _storage.read(_storageKey(key));
+    if (raw == null) return null;
+    try {
+      final value = jsonDecode(raw);
+      if (value is! Map) return null;
+      return value.map((field, item) => MapEntry('$field', item));
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
   @override
   Future<void> delete(String key) async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadWrite);
-    final store = txn.objectStore(storeName);
-    await store.delete(key);
-    await txn.completed;
+    await _storage.delete(_storageKey(key));
+    final index = await _readIndex();
+    if (index.remove(key)) await _writeIndex(index);
   }
 
   @override
   Future<void> clearAll() async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadWrite);
-    final store = txn.objectStore(storeName);
-    await store.clear();
-    await txn.completed;
+    final index = await _readIndex();
+    for (final key in index) {
+      await _storage.delete(_storageKey(key));
+    }
+    await _storage.delete(_indexKey);
   }
 
   @override
   Future<void> deleteBySession(String e2eeSessionId) async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadWrite);
-    final store = txn.objectStore(storeName);
-
-    // Iterate through all entries and delete those matching the session.
-    final cursor = await store.openCursor(autoAdvance: true);
-    await for (final cursorEvent in cursor) {
-      final value = cursorEvent.value;
-      if (value is Map && value['e2eeSessionId'] == e2eeSessionId) {
-        await cursorEvent.delete();
+    for (final key in await _readIndex()) {
+      final value = await read(key);
+      if (value?['e2eeSessionId'] == e2eeSessionId) {
+        await delete(key);
       }
     }
-
-    await txn.completed;
   }
 
   @override
   Future<List<String>> getAllKeys() async {
-    final db = await _getDatabase();
-    final txn = db.transaction(storeName, idbModeReadOnly);
-    final store = txn.objectStore(storeName);
-    final keys = await store.getAllKeys();
-    await txn.completed;
+    final keys = (await _readIndex()).toList()..sort();
+    return keys;
+  }
 
-    return keys.map((k) => k.toString()).toList();
+  Future<Set<String>> _readIndex() async {
+    final raw = await _storage.read(_indexKey);
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final value = jsonDecode(raw);
+      if (value is! List || value.any((item) => item is! String)) {
+        return <String>{};
+      }
+      return value.cast<String>().toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> _writeIndex(Set<String> index) {
+    final keys = index.toList()..sort();
+    return _storage.write(_indexKey, jsonEncode(keys));
+  }
+
+  String _storageKey(String logicalKey) {
+    final digest = sha256.convert(utf8.encode(logicalKey));
+    return '$_namespace:sent:item:$digest';
+  }
+
+  static String _accountNamespace(String accountId) {
+    final normalized = accountId.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+    return 'im:e2ee:web:${sha256.convert(utf8.encode(normalized))}';
   }
 }

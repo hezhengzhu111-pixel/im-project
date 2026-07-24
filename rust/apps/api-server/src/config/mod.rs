@@ -62,6 +62,9 @@ pub struct AppConfig {
     pub file_video_max_size: usize,
     pub file_avatar_max_size: usize,
     pub request_body_limit: usize,
+    pub verification_sms_webhook_url: String,
+    pub verification_email_webhook_url: String,
+    pub verification_provider_token: String,
     pub snowflake_node_id: u16,
     pub im_server_url: String,
     pub im_server_ws_url: String,
@@ -206,6 +209,9 @@ impl AppConfig {
                 "IM_FILE_MULTIPART_MAX_BYTES",
                 max_upload_size.saturating_add(8 * 1024 * 1024),
             ),
+            verification_sms_webhook_url: env_string("IM_VERIFICATION_SMS_WEBHOOK_URL", ""),
+            verification_email_webhook_url: env_string("IM_VERIFICATION_EMAIL_WEBHOOK_URL", ""),
+            verification_provider_token: env_string("IM_VERIFICATION_PROVIDER_TOKEN", ""),
             snowflake_node_id: env_u16("IM_SNOWFLAKE_NODE_ID", 21),
             im_server_url: env_string("IM_SERVER_ROUTE_URI", "http://127.0.0.1:8083"),
             im_server_ws_url: env_string("IM_SERVER_WS_ROUTE_URI", "ws://127.0.0.1:8083"),
@@ -227,9 +233,16 @@ impl AppConfig {
         }
         if is_local_dev_or_test() {
             config.warn_dev_secrets();
-        } else if let Err(e) = config.validate_production_secrets() {
-            eprintln!("FATAL: Secret config validation failed:\n{e}");
-            std::process::exit(1);
+        } else {
+            let validation = if is_production() {
+                config.validate_production_secrets()
+            } else {
+                config.validate_non_local_secrets()
+            };
+            if let Err(e) = validation {
+                eprintln!("FATAL: Secret config validation failed:\n{e}");
+                std::process::exit(1);
+            }
         }
         config
     }
@@ -284,6 +297,14 @@ impl AppConfig {
     }
 
     pub fn validate_production_secrets(&self) -> Result<(), String> {
+        self.validate_deployment_secrets(true)
+    }
+
+    fn validate_non_local_secrets(&self) -> Result<(), String> {
+        self.validate_deployment_secrets(false)
+    }
+
+    fn validate_deployment_secrets(&self, require_delivery_webhooks: bool) -> Result<(), String> {
         let mut errors: Vec<String> = Vec::new();
         validate_secret(
             "JWT_SECRET",
@@ -313,6 +334,24 @@ impl AppConfig {
             32,
             &mut errors,
         );
+        if require_delivery_webhooks {
+            validate_webhook_url(
+                "IM_VERIFICATION_SMS_WEBHOOK_URL",
+                &self.verification_sms_webhook_url,
+                &mut errors,
+            );
+            validate_webhook_url(
+                "IM_VERIFICATION_EMAIL_WEBHOOK_URL",
+                &self.verification_email_webhook_url,
+                &mut errors,
+            );
+        }
+        if self.verification_provider_token.len() < 32 {
+            errors.push(
+                "IM_VERIFICATION_PROVIDER_TOKEN must be at least 32 bytes in production"
+                    .to_string(),
+            );
+        }
         if errors.is_empty() {
             Ok(())
         } else {
@@ -345,6 +384,14 @@ impl AppConfig {
         } else {
             Err(errors.join("\n"))
         }
+    }
+}
+
+fn validate_webhook_url(name: &str, value: &str, errors: &mut Vec<String>) {
+    if !value.trim().starts_with("https://") {
+        errors.push(format!(
+            "{name} must be an explicit HTTPS URL in production"
+        ));
     }
 }
 

@@ -4,6 +4,15 @@ import 'package:im_core/core.dart';
 /// In-memory fake that records calls for verifying [HttpClientPort] contracts.
 class _FakeHttpClientPort implements HttpClientPort {
   final List<(String method, String path, dynamic body, Map<String, dynamic>? query)> requests = [];
+  String? authToken;
+
+  @override
+  String get baseUrl => 'https://im.test';
+
+  @override
+  void setAuthToken(String? token) {
+    authToken = token;
+  }
 
   @override
   Future<ApiResponse<T>> get<T>(

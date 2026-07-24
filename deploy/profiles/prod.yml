@@ -1,7 +1,8 @@
-# 生产环境配置
-profile: prod
+# 生产环境 profile
+# 用法: python scripts/imctl.py --profile prod up
 
-# 服务配置
+environment: prod
+
 services:
   default:
     - im-server
@@ -9,31 +10,25 @@ services:
     - im-frontend
     - im-admin-server
     - im-spring-ai
-
   include_ai: true
 
-# 构建配置
 build:
   docker: true
   pull: true
   parallel: true
   profile: release
 
-# 数据库配置
 database:
-  auto_init: true
-  auto_migrate: true
+  auto_init: false
+  auto_migrate: false
 
-# 健康检查
 health:
-  timeout: 300
+  timeout: 600
   wait: true
 
-# 日志配置
 logging:
   verbose: false
   debug: false
 
-# 报告配置
 reports:
   generate: true

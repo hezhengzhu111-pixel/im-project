@@ -1,6 +1,5 @@
 use axum::Json;
 use serde_json::{json, Value};
-use sqlx::Row;
 
 pub async fn health_check() -> Json<Value> {
     Json(json!({

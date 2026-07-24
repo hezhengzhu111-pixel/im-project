@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:im_core/core.dart';
 import '../core/logging/app_logger.dart';
@@ -16,8 +17,8 @@ class DesktopWsAdapter implements WsClientPort {
     required this.ticketUrl,
     required String wsBaseUrl,
     WsTicketProvider? ticketProvider,
-  }) : _wsBaseUrl = wsBaseUrl,
-       _ticketProvider = ticketProvider;
+  })  : _wsBaseUrl = wsBaseUrl,
+        _ticketProvider = ticketProvider;
 
   final String ticketUrl;
   final String _wsBaseUrl;
@@ -31,7 +32,6 @@ class DesktopWsAdapter implements WsClientPort {
   bool _isConnected = false;
   bool _manualDisconnect = false;
   int _retryCount = 0;
-  static const int _maxRetries = 10;
   static const Duration _heartbeatInterval = Duration(seconds: 30);
   static const Duration _heartbeatTimeout = Duration(seconds: 15);
 
@@ -139,15 +139,14 @@ class DesktopWsAdapter implements WsClientPort {
   @override
   void send(Map<String, dynamic> message) {
     if (_socket == null || !_isConnected) {
-      // Don't throw; just log and discard the message.
-      AppLogger.instance.warn('WebSocket not connected, message dropped');
-      return;
+      AppLogger().warn('WebSocket send refused while disconnected');
+      throw StateError('websocket_not_connected');
     }
 
     try {
       _socket!.add(jsonEncode(message));
     } catch (e, st) {
-      AppLogger.instance.error('Failed to send WebSocket message', e, st);
+      AppLogger().error('Failed to send WebSocket message', e, st);
     }
   }
 
@@ -172,10 +171,10 @@ class DesktopWsAdapter implements WsClientPort {
   }
 
   void _scheduleReconnect() {
-    if (_manualDisconnect || _retryCount >= _maxRetries) return;
+    if (_manualDisconnect) return;
     _updateConnectionState(WsConnectionState.reconnecting);
 
-    final delay = Duration(seconds: (1 << _retryCount).clamp(1, 30));
+    final delay = reconnectDelay(_retryCount);
     _retryCount++;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(delay, () {
@@ -183,6 +182,21 @@ class DesktopWsAdapter implements WsClientPort {
         _reconnectWithFreshTicket();
       }
     });
+  }
+
+  /// Exponential reconnect delay with bounded random jitter.
+  ///
+  /// Attempts are intentionally not capped: a client that was offline for
+  /// hours must still recover without a process restart.
+  static Duration reconnectDelay(int attempt, {double? jitterUnit}) {
+    final exponent = attempt.clamp(0, 6);
+    final baseSeconds = min(1 << exponent, 60);
+    final normalizedJitter = (jitterUnit ?? Random.secure().nextDouble())
+        .clamp(0.0, 1.0);
+    return Duration(
+      seconds: baseSeconds,
+      milliseconds: (baseSeconds * 250 * normalizedJitter).round(),
+    );
   }
 
   Future<void> _reconnectWithFreshTicket() async {
@@ -196,7 +210,7 @@ class DesktopWsAdapter implements WsClientPort {
           return;
         }
       } catch (e, st) {
-        AppLogger.instance.error('WS ticket refresh failed', e, st, 'ws');
+        AppLogger().error('WS ticket refresh failed', e, st, 'ws');
       }
       _isConnected = false;
       _updateConnectionState(WsConnectionState.disconnected);
@@ -242,6 +256,7 @@ class DesktopWsAdapter implements WsClientPort {
     return resolved.replace(scheme: scheme).toString();
   }
 
+  @override
   void dispose() {
     _stopHeartbeat();
     _reconnectTimer?.cancel();

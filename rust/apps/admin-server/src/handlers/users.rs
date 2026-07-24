@@ -1,7 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,6 +8,7 @@ use sqlx::Column;
 use sqlx::Row;
 
 use crate::error::AppError;
+use crate::internal_client::{action_payload, post_admin_action};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -33,49 +33,52 @@ pub async fn list_users(
     State(state): State<AppState>,
     Query(query): Query<UserListQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let page_num = query.page_num.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(20);
-    let offset = (page_num - 1) * page_size;
-
-    let mut sql = String::from(
-        "SELECT id, username, nickname, avatar, phone, email, status, gender, signature, location, last_login_time, created_time 
-         FROM users WHERE 1=1"
+    let page_num = query.page_num.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = i64::from((page_num - 1) * page_size);
+    let page_size = i64::from(page_size);
+    let filter = " FROM users WHERE (? IS NULL OR id = ?) \
+        AND (? IS NULL OR LOCATE(?, username) > 0) \
+        AND (? IS NULL OR LOCATE(?, nickname) > 0) \
+        AND (? IS NULL OR phone = ?) \
+        AND (? IS NULL OR LOWER(email) = LOWER(?)) \
+        AND (? IS NULL OR status = ?)";
+    let select_sql = format!(
+        "SELECT id, username, nickname, avatar, phone, email, status, gender, signature, location, last_login_time, created_time{filter} ORDER BY created_time DESC LIMIT ? OFFSET ?"
     );
-    let mut count_sql = String::from("SELECT COUNT(*) as total FROM users WHERE 1=1");
-
-    if let Some(id) = query.id {
-        sql.push_str(&format!(" AND id = {}", id));
-        count_sql.push_str(&format!(" AND id = {}", id));
-    }
-    if let Some(ref username) = query.username {
-        sql.push_str(&format!(" AND username LIKE '%{}%'", username));
-        count_sql.push_str(&format!(" AND username LIKE '%{}%'", username));
-    }
-    if let Some(ref nickname) = query.nickname {
-        sql.push_str(&format!(" AND nickname LIKE '%{}%'", nickname));
-        count_sql.push_str(&format!(" AND nickname LIKE '%{}%'", nickname));
-    }
-    if let Some(ref phone) = query.phone {
-        sql.push_str(&format!(" AND phone LIKE '%{}%'", phone));
-        count_sql.push_str(&format!(" AND phone LIKE '%{}%'", phone));
-    }
-    if let Some(ref email) = query.email {
-        sql.push_str(&format!(" AND email LIKE '%{}%'", email));
-        count_sql.push_str(&format!(" AND email LIKE '%{}%'", email));
-    }
-    if let Some(status) = query.status {
-        sql.push_str(&format!(" AND status = {}", status));
-        count_sql.push_str(&format!(" AND status = {}", status));
-    }
-
-    sql.push_str(&format!(
-        " ORDER BY created_time DESC LIMIT {} OFFSET {}",
-        page_size, offset
-    ));
-
-    let rows = sqlx::query(&sql).fetch_all(&state.user_db).await?;
-
-    let count: (i64,) = sqlx::query_as(&count_sql).fetch_one(&state.user_db).await?;
+    let count_sql = format!("SELECT COUNT(*){filter}");
+    let rows = sqlx::query(&select_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.username.as_deref())
+        .bind(query.username.as_deref())
+        .bind(query.nickname.as_deref())
+        .bind(query.nickname.as_deref())
+        .bind(query.phone.as_deref())
+        .bind(query.phone.as_deref())
+        .bind(query.email.as_deref())
+        .bind(query.email.as_deref())
+        .bind(query.status)
+        .bind(query.status)
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(&state.user_db)
+        .await?;
+    let count: (i64,) = sqlx::query_as(&count_sql)
+        .bind(query.id)
+        .bind(query.id)
+        .bind(query.username.as_deref())
+        .bind(query.username.as_deref())
+        .bind(query.nickname.as_deref())
+        .bind(query.nickname.as_deref())
+        .bind(query.phone.as_deref())
+        .bind(query.phone.as_deref())
+        .bind(query.email.as_deref())
+        .bind(query.email.as_deref())
+        .bind(query.status)
+        .bind(query.status)
+        .fetch_one(&state.user_db)
+        .await?;
 
     let users: Vec<Value> = rows
         .iter()
@@ -152,9 +155,9 @@ pub async fn get_user_route(
     State(state): State<AppState>,
     Path(user_id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
-    let key = format!("{}{}", state.config.route_users_key, user_id);
-    let route: Option<String> = redis::cmd("GET")
-        .arg(&key)
+    let route: Option<String> = redis::cmd("HGET")
+        .arg(&state.config.route_users_key)
+        .arg(user_id)
         .query_async(&mut state.redis.clone())
         .await?;
 
@@ -178,80 +181,44 @@ pub async fn get_user_route(
 // POST /api/admin/users/{id}/disable
 pub async fn disable_user(
     State(state): State<AppState>,
+    Extension(identity): Extension<crate::auth::AdminIdentity>,
     Path(user_id): Path<i64>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let url = format!(
-        "{}/api/admin/users/{}/disable",
-        state.config.api_server_url, user_id
-    );
-    let response = state
-        .http
-        .post(&url)
-        .json(&json!({ "reason": req.reason }))
-        .send()
-        .await?;
-
-    if response.status().is_success() {
-        Ok(Json(json!({
-            "success": true,
-            "message": "User disabled"
-        })))
-    } else {
-        Err(AppError::Upstream("Failed to disable user".to_string()))
-    }
+    let path = format!("/api/admin/internal/users/{user_id}/disable");
+    post_admin_action(&state, &path, action_payload(&identity, &req.reason)?).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "User disabled"
+    })))
 }
 
 // POST /api/admin/users/{id}/enable
 pub async fn enable_user(
     State(state): State<AppState>,
+    Extension(identity): Extension<crate::auth::AdminIdentity>,
     Path(user_id): Path<i64>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let url = format!(
-        "{}/api/admin/users/{}/enable",
-        state.config.api_server_url, user_id
-    );
-    let response = state
-        .http
-        .post(&url)
-        .json(&json!({ "reason": req.reason }))
-        .send()
-        .await?;
-
-    if response.status().is_success() {
-        Ok(Json(json!({
-            "success": true,
-            "message": "User enabled"
-        })))
-    } else {
-        Err(AppError::Upstream("Failed to enable user".to_string()))
-    }
+    let path = format!("/api/admin/internal/users/{user_id}/enable");
+    post_admin_action(&state, &path, action_payload(&identity, &req.reason)?).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "User enabled"
+    })))
 }
 
 // POST /api/admin/users/{id}/force-offline
 pub async fn force_offline(
     State(state): State<AppState>,
+    Extension(identity): Extension<crate::auth::AdminIdentity>,
     Path(user_id): Path<i64>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let url = format!(
-        "{}/api/admin/users/{}/force-offline",
-        state.config.api_server_url, user_id
-    );
-    let response = state
-        .http
-        .post(&url)
-        .json(&json!({ "reason": req.reason }))
-        .send()
-        .await?;
-
-    if response.status().is_success() {
-        Ok(Json(json!({
-            "success": true,
-            "message": "User forced offline"
-        })))
-    } else {
-        Err(AppError::Upstream("Failed to force offline".to_string()))
-    }
+    let path = format!("/api/admin/internal/users/{user_id}/force-offline");
+    post_admin_action(&state, &path, action_payload(&identity, &req.reason)?).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "User forced offline"
+    })))
 }

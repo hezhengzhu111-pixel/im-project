@@ -38,7 +38,7 @@ pub(crate) async fn upload(
         identity.user_id,
     )
     .await?;
-    save_metadata(&state, &response).await;
+    save_metadata(&state, &response).await?;
     Ok(Json(ApiResponse::success(response)))
 }
 
@@ -188,6 +188,18 @@ pub(crate) async fn stream_file(
         HeaderValue::from_str(content_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
+    response_headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response_headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
     if let Ok(value) = HeaderValue::from_str(&metadata.len().to_string()) {
         response_headers.insert(header::CONTENT_LENGTH, value);
     }
@@ -221,17 +233,24 @@ pub(crate) async fn can_read_message_media(
 ) -> bool {
     let media_url = static_file_url(&request.category, &request.date, &request.filename);
     let media_url_no_slash = media_url.trim_start_matches('/').to_string();
+    let legacy_url = legacy_static_file_url(&request.category, &request.date, &request.filename);
+    let legacy_url_no_slash = legacy_url.trim_start_matches('/').to_string();
     let rows = match sqlx::query(
         "SELECT sender_id, receiver_id, group_id, is_group_chat \
          FROM service_message_service_db.messages \
          WHERE status <> 5 \
-           AND (media_url = ? OR thumbnail_url = ? OR media_url = ? OR thumbnail_url = ?) \
+           AND (media_url = ? OR thumbnail_url = ? OR media_url = ? OR thumbnail_url = ? \
+             OR media_url = ? OR thumbnail_url = ? OR media_url = ? OR thumbnail_url = ?) \
          LIMIT 20",
     )
     .bind(&media_url)
     .bind(&media_url)
     .bind(&media_url_no_slash)
     .bind(&media_url_no_slash)
+    .bind(&legacy_url)
+    .bind(&legacy_url)
+    .bind(&legacy_url_no_slash)
+    .bind(&legacy_url_no_slash)
     .fetch_all(&state.db)
     .await
     {
@@ -289,7 +308,10 @@ pub(crate) async fn can_delete(state: &AppState, user_id: i64, request: &FileLoc
     }
 }
 
-pub(crate) async fn save_metadata(state: &AppState, response: &FileUploadResponse) {
+pub(crate) async fn save_metadata(
+    state: &AppState,
+    response: &FileUploadResponse,
+) -> Result<(), AppError> {
     let metadata = FileMetadata {
         category: response.category.clone(),
         date: response.upload_date.clone(),
@@ -301,7 +323,9 @@ pub(crate) async fn save_metadata(state: &AppState, response: &FileUploadRespons
         created_at: response.upload_time,
     };
     let Ok(value) = serde_json::to_string(&metadata) else {
-        return;
+        return Err(AppError::Upstream(
+            "failed to serialize file metadata".to_string(),
+        ));
     };
     let mut redis = state.redis_manager.clone();
     let result: redis::RedisResult<()> = redis
@@ -312,7 +336,32 @@ pub(crate) async fn save_metadata(state: &AppState, response: &FileUploadRespons
         .await;
     if let Err(error) = result {
         tracing::warn!(error = %error, "failed to save file metadata");
+        return Err(AppError::Redis(error));
     }
+    let path = format!(
+        "{}/{}/{}",
+        safe_segment(&response.category),
+        safe_segment(&response.upload_date),
+        safe_segment(&response.filename)
+    );
+    sqlx::query(
+        "INSERT INTO service_file_service_db.file_metadata \
+         (id, filename, original_filename, file_type, content_type, size, user_id, url, path, status) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1) \
+         ON DUPLICATE KEY UPDATE status = 1, size = VALUES(size), url = VALUES(url)",
+    )
+    .bind(im_common::ids::next_id(state.config.snowflake_node_id))
+    .bind(&response.filename)
+    .bind(&response.original_filename)
+    .bind(&response.category)
+    .bind(&response.content_type)
+    .bind(response.size)
+    .bind(response.uploader_id)
+    .bind(&response.url)
+    .bind(path)
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn get_metadata(state: &AppState, request: &FileLocator) -> Option<FileMetadata> {
@@ -334,7 +383,10 @@ pub(crate) async fn get_metadata(state: &AppState, request: &FileLocator) -> Opt
     }
 }
 
-pub(crate) async fn delete_metadata(state: &AppState, request: &FileLocator) {
+pub(crate) async fn delete_metadata(
+    state: &AppState,
+    request: &FileLocator,
+) -> Result<(), AppError> {
     let mut redis = state.redis_manager.clone();
     let result: redis::RedisResult<()> = redis
         .del(metadata_key(
@@ -345,7 +397,19 @@ pub(crate) async fn delete_metadata(state: &AppState, request: &FileLocator) {
         .await;
     if let Err(error) = result {
         tracing::warn!(error = %error, "failed to delete file metadata");
+        return Err(AppError::Redis(error));
     }
+    let path = format!(
+        "{}/{}/{}",
+        safe_segment(&request.category),
+        safe_segment(&request.date),
+        safe_segment(&request.filename)
+    );
+    sqlx::query("UPDATE service_file_service_db.file_metadata SET status = 0 WHERE path = ?")
+        .bind(path)
+        .execute(&state.db)
+        .await?;
+    Ok(())
 }
 
 pub(crate) fn metadata_key(category: &str, date: &str, filename: &str) -> String {
@@ -364,6 +428,15 @@ pub(crate) fn resolve_path(base: &Path, category: &str, date: &str, filename: &s
 }
 
 pub(crate) fn static_file_url(category: &str, date: &str, filename: &str) -> String {
+    format!(
+        "/api/file/download?category={}&date={}&filename={}",
+        safe_segment(category),
+        safe_segment(date),
+        safe_segment(filename)
+    )
+}
+
+fn legacy_static_file_url(category: &str, date: &str, filename: &str) -> String {
     format!(
         "/files/{}/{}/{}",
         safe_segment(category),

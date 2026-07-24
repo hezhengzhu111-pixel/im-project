@@ -17,14 +17,21 @@ class MobileNetworkService implements HttpClientPort {
           connectTimeout: const Duration(seconds: 15),
           receiveTimeout: const Duration(seconds: 15),
         )) {
-    _dio.interceptors.addAll([
-      _AuthInterceptor(_dio, _secureStorage),
-      LogInterceptor(requestBody: true, responseBody: true),
-    ]);
+    _authInterceptor = _AuthInterceptor(_dio, _secureStorage);
+    _dio.interceptors.add(_authInterceptor);
   }
 
   final Dio _dio;
   final FlutterSecureStorage _secureStorage;
+  late final _AuthInterceptor _authInterceptor;
+
+  @override
+  String get baseUrl => _dio.options.baseUrl;
+
+  @override
+  void setAuthToken(String? token) {
+    _authInterceptor.accessToken = token;
+  }
 
   @override
   Future<ApiResponse<T>> get<T>(
@@ -121,6 +128,7 @@ class _AuthInterceptor extends Interceptor {
   final Dio _dio;
   final FlutterSecureStorage _secureStorage;
   bool _isRefreshing = false;
+  String? accessToken;
   final List<Completer<void>> _refreshQueue = [];
 
   @override
@@ -128,11 +136,31 @@ class _AuthInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
-    final token = await _secureStorage.read(key: 'access_token');
+    final isRefresh = options.path == AuthEndpoints.refresh;
+    final token = isRefresh
+        ? await _secureStorage.read(key: 'refresh_token')
+        : accessToken ?? await _secureStorage.read(key: 'access_token');
     if (token != null && token.isNotEmpty) {
       options.headers['Authorization'] = 'Bearer $token';
     }
+    if (options.path == UserEndpoints.logout) {
+      final refreshToken = await _secureStorage.read(key: 'refresh_token');
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        options.headers['x-refresh-token'] = refreshToken;
+      }
+    }
     handler.next(options);
+  }
+
+  @override
+  void onResponse(
+    Response<dynamic> response,
+    ResponseInterceptorHandler handler,
+  ) async {
+    if (response.requestOptions.path == AuthEndpoints.refresh) {
+      await _storeTokenResponse(response.data);
+    }
+    handler.next(response);
   }
 
   @override
@@ -158,6 +186,7 @@ class _AuthInterceptor extends Interceptor {
         try {
           final newToken = await _secureStorage.read(key: 'access_token');
           if (newToken != null) {
+            accessToken = newToken;
             err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
           }
           final response = await _dio.fetch<Map<String, dynamic>>(
@@ -186,24 +215,7 @@ class _AuthInterceptor extends Interceptor {
           ),
         );
 
-        final data = response.data;
-        if (data != null && data['data'] is Map<String, dynamic>) {
-          final tokenData = data['data'] as Map<String, dynamic>;
-          final newAccessToken = tokenData['accessToken'] as String?;
-          final newRefreshToken = tokenData['refreshToken'] as String?;
-          if (newAccessToken != null) {
-            await _secureStorage.write(
-              key: 'access_token',
-              value: newAccessToken,
-            );
-          }
-          if (newRefreshToken != null) {
-            await _secureStorage.write(
-              key: 'refresh_token',
-              value: newRefreshToken,
-            );
-          }
-        }
+        await _storeTokenResponse(response.data);
 
         for (final completer in _refreshQueue) {
           completer.complete();
@@ -212,6 +224,7 @@ class _AuthInterceptor extends Interceptor {
 
         final newToken = await _secureStorage.read(key: 'access_token');
         if (newToken != null) {
+          accessToken = newToken;
           err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
         }
         final retryResponse = await _dio.fetch<Map<String, dynamic>>(
@@ -226,6 +239,7 @@ class _AuthInterceptor extends Interceptor {
         // Clear invalid tokens on refresh failure.
         await _secureStorage.delete(key: 'access_token');
         await _secureStorage.delete(key: 'refresh_token');
+        accessToken = null;
         handler.next(err);
       } finally {
         _isRefreshing = false;
@@ -241,5 +255,22 @@ class _AuthInterceptor extends Interceptor {
         path == UserEndpoints.login ||
         path == UserEndpoints.register ||
         path == UserEndpoints.logout;
+  }
+
+  Future<void> _storeTokenResponse(dynamic body) async {
+    if (body is! Map<String, dynamic> ||
+        body['data'] is! Map<String, dynamic>) {
+      return;
+    }
+    final tokenData = body['data'] as Map<String, dynamic>;
+    final accessToken = tokenData['accessToken'] as String?;
+    final refreshToken = tokenData['refreshToken'] as String?;
+    if (accessToken != null && accessToken.isNotEmpty) {
+      this.accessToken = accessToken;
+      await _secureStorage.write(key: 'access_token', value: accessToken);
+    }
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await _secureStorage.write(key: 'refresh_token', value: refreshToken);
+    }
   }
 }

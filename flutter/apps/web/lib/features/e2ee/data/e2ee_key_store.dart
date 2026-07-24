@@ -1,129 +1,103 @@
 import 'dart:convert';
 
-import 'package:idb_shim/idb_browser.dart' as idb;
+import 'package:crypto/crypto.dart';
+import 'package:im_core/core.dart';
 import 'package:im_shared_features/e2ee.dart' as shared;
-import 'package:im_web/features/e2ee/data/e2ee_indexed_db.dart';
 
-/// Stores E2EE key material in IndexedDB.
-/// Database: "e2ee_keys", version 3
-/// Object stores: "identity", "meta"
+/// Account-scoped Web E2EE key vault backed by Web Crypto secure storage.
+///
+/// The legacy global IndexedDB database is deliberately not auto-migrated:
+/// it contains no trustworthy account owner marker, so assigning it to the
+/// next signed-in account could disclose another user's identity keys.
 class E2eeKeyStore implements shared.E2eeKeyStore {
-  E2eeKeyStore();
+  E2eeKeyStore({
+    required String accountId,
+    required SecureStoragePort storage,
+  })  : _storage = storage,
+        _namespace = _accountNamespace(accountId);
 
-  static const _identityStore = 'identity';
-  static const _metaStore = 'meta';
-  static const _localKeyMaterialKey = 'rustLocalKeyMaterial';
+  final SecureStoragePort _storage;
+  final String _namespace;
 
-  idb.Database? _db;
+  String get _keyMaterialKey => '$_namespace:key_material';
+  String get _deviceIdKey => '$_namespace:device_id';
+  String get _publicBundleKey => '$_namespace:public_bundle';
 
-  Future<void> init() async {
-    _db = await openE2eeDatabase();
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<void> saveKeyMaterial(String base64Bundle) {
+    return _storage.write(_keyMaterialKey, base64Bundle);
   }
 
-  // -- Identity store --
+  @override
+  Future<String?> getKeyMaterial() => _storage.read(_keyMaterialKey);
 
-  Future<void> saveKeyMaterial(String base64Bundle) async {
-    final db = _db!;
-    final txn = db.transaction(_identityStore, idb.idbModeReadWrite);
-    final store = txn.objectStore(_identityStore);
-    await store.put(base64Bundle, _localKeyMaterialKey);
-    await txn.completed;
-  }
-
-  Future<String?> getKeyMaterial() async {
-    final db = _db!;
-    final txn = db.transaction(_identityStore, idb.idbModeReadOnly);
-    final store = txn.objectStore(_identityStore);
-    final result = await store.getObject(_localKeyMaterialKey);
-    await txn.completed;
-    return result as String?;
-  }
-
-  /// Mark a one-time pre-key as consumed.
+  @override
   Future<void> markOneTimePreKeyConsumed(int oneTimePreKeyId) async {
     final raw = await getKeyMaterial();
     if (raw == null) return;
-
     final keyMaterial = jsonDecode(raw) as Map<String, dynamic>;
-
-    // Remove from otk_pairs
-    final otkPairs = keyMaterial['otk_pairs'] as List<dynamic>? ?? [];
+    final otkPairs = keyMaterial['otk_pairs'] as List<dynamic>? ?? const [];
     keyMaterial['otk_pairs'] = otkPairs
-        .where((otk) => (otk as Map<String, dynamic>)['id'] != oneTimePreKeyId)
+        .where(
+          (entry) =>
+              entry is! Map<String, dynamic> || entry['id'] != oneTimePreKeyId,
+        )
         .toList();
-
-    // Remove from public_bundle.one_time_pre_keys
-    final publicBundle = keyMaterial['public_bundle'] as Map<String, dynamic>?;
-    if (publicBundle != null) {
-      final otkList = publicBundle['one_time_pre_keys'] as List<dynamic>? ?? [];
-      publicBundle['one_time_pre_keys'] = otkList
+    final publicBundle = keyMaterial['public_bundle'];
+    if (publicBundle is Map<String, dynamic>) {
+      final publicOtks =
+          publicBundle['one_time_pre_keys'] as List<dynamic>? ?? const [];
+      publicBundle['one_time_pre_keys'] = publicOtks
           .where(
-              (otk) => (otk as Map<String, dynamic>)['id'] != oneTimePreKeyId)
+            (entry) => entry is! Map<String, dynamic> ||
+                entry['id'] != oneTimePreKeyId,
+          )
           .toList();
     }
-
     await saveKeyMaterial(jsonEncode(keyMaterial));
   }
 
-  // -- Meta store --
-
-  Future<void> saveDeviceId(String deviceId) async {
-    final db = _db!;
-    final txn = db.transaction(_metaStore, idb.idbModeReadWrite);
-    final store = txn.objectStore(_metaStore);
-    await store.put(deviceId, 'deviceId');
-    await txn.completed;
+  @override
+  Future<void> saveDeviceId(String deviceId) {
+    return _storage.write(_deviceIdKey, deviceId);
   }
 
-  Future<String?> getDeviceId() async {
-    final db = _db!;
-    final txn = db.transaction(_metaStore, idb.idbModeReadOnly);
-    final store = txn.objectStore(_metaStore);
-    final result = await store.getObject('deviceId');
-    await txn.completed;
-    return result as String?;
+  @override
+  Future<String?> getDeviceId() => _storage.read(_deviceIdKey);
+
+  @override
+  Future<void> savePublicBundle(String bundleJson) {
+    return _storage.write(_publicBundleKey, bundleJson);
   }
 
-  Future<void> savePublicBundle(String bundleJson) async {
-    final db = _db!;
-    final txn = db.transaction(_metaStore, idb.idbModeReadWrite);
-    final store = txn.objectStore(_metaStore);
-    await store.put(bundleJson, 'localPublicBundle');
-    await txn.completed;
-  }
+  @override
+  Future<String?> getPublicBundle() => _storage.read(_publicBundleKey);
 
-  Future<String?> getPublicBundle() async {
-    final db = _db!;
-    final txn = db.transaction(_metaStore, idb.idbModeReadOnly);
-    final store = txn.objectStore(_metaStore);
-    final result = await store.getObject('localPublicBundle');
-    await txn.completed;
-    return result as String?;
-  }
-
-  // -- Clear (matching Vue clearLocalKeyMaterial) --
-
+  @override
   Future<void> clearKeyMaterial() async {
-    final db = _db!;
-    final txn = db.transactionList(
-      [_identityStore, _metaStore],
-      idb.idbModeReadWrite,
-    );
-    await txn.objectStore(_identityStore).delete(_localKeyMaterialKey);
-    await txn.objectStore(_metaStore).delete('localPublicBundle');
-    await txn.completed;
+    await _storage.delete(_keyMaterialKey);
+    await _storage.delete(_publicBundleKey);
   }
 
+  @override
   Future<void> clearAll() async {
-    final db = _db!;
-    final txn = db.transactionList(e2eeStoreNames, idb.idbModeReadWrite);
-    for (final storeName in e2eeStoreNames) {
-      await txn.objectStore(storeName).clear();
-    }
-    await txn.completed;
+    await _storage.delete(_keyMaterialKey);
+    await _storage.delete(_publicBundleKey);
+    await _storage.delete(_deviceIdKey);
   }
 
-  void dispose() {
-    _db?.close();
+  @override
+  void dispose() {}
+
+  static String _accountNamespace(String accountId) {
+    final normalized = accountId.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+    }
+    final digest = sha256.convert(utf8.encode(normalized));
+    return 'im:e2ee:web:$digest';
   }
 }

@@ -1,5 +1,9 @@
 name: E2EE Rust CI
 
+env:
+  RUST_VERSION: "1.95.0"
+  PYTHON_VERSION: "3.12.10"
+
 on:
   push:
     paths:
@@ -25,19 +29,28 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          cache-directories: |
+            build/cache/cargo-target
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Clean accidental source pollution from cache
+        run: python scripts/imctl.py clean source-pollution
 
       - name: Check lifecycle prerequisites
         run: python scripts/imctl.py doctor

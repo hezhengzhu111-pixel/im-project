@@ -28,7 +28,7 @@
 
 ## 隔离构建
 
-`python scripts/build.py` 从 `build/work/` 构建，并将依赖保存在 `build/cache/` 中。
+`python scripts/build.py` 默认委托给 SIT/release profile，从 `build/work/` 构建，并将依赖保存在 `build/cache/` 中。需要本地 debug 语义时应显式使用 `python scripts/imctl.py --profile local build`。
 
 - Rust 构建使用 `build/cache/rust-target` 而不是 `rust/target`
 - Flutter 构建使用隔离的工作路径和 `build/cache/pub-cache`

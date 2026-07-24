@@ -1,7 +1,7 @@
 /// Classifies send errors as retryable or non-retryable.
 ///
 /// This module centralizes the error classification logic previously scattered
-/// in ChatNotifierWithOutbox._isNetworkError(). The classifier determines
+/// in the shared chat notifier. The classifier determines
 /// whether a failed message send should be enqueued to the outbox for retry
 /// or immediately marked as failed.
 ///
@@ -53,7 +53,7 @@ class RetryDecision {
 
 /// Centralized error classifier for message send failures.
 ///
-/// This replaces the scattered string matching in ChatNotifierWithOutbox
+/// This replaces scattered string matching in the shared chat notifier
 /// and provides a single source of truth for error classification.
 class RetryableErrorClassifier {
   /// Classify a send error as retryable or not.
@@ -197,5 +197,14 @@ class RetryableErrorClassifier {
       return int.tryParse(match.group(1)!);
     }
     return null;
+  }
+
+  /// Returns a safe, non-sensitive error code/type for persisting in the outbox.
+  ///
+  /// This must never include raw exception text, response bodies, tokens, or the
+  /// original message content. Use [classifySendError] to obtain a structured
+  /// decision and return its [RetryDecision.reason].
+  static String safeErrorCode(Object error) {
+    return classifySendError(error).reason;
   }
 }

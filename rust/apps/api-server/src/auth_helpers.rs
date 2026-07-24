@@ -80,7 +80,7 @@ pub(crate) fn append_auth_cookies(
             &config.refresh_cookie_name,
             refresh,
             token_pair.refresh_expires_in_ms.unwrap_or_default(),
-            "/",
+            "/api/auth",
             &config.auth_cookie_same_site,
             secure,
         )?;
@@ -97,9 +97,19 @@ pub(crate) fn expire_auth_cookies(
     request_headers: &HeaderMap,
 ) {
     let secure = resolve_cookie_secure(config, request_headers);
-    expire_cookie(response_headers, &config.access_cookie_name, secure);
-    expire_cookie(response_headers, &config.refresh_cookie_name, secure);
-    expire_cookie(response_headers, &config.ws_ticket_cookie_name, secure);
+    expire_cookie(response_headers, &config.access_cookie_name, "/", secure);
+    expire_cookie(
+        response_headers,
+        &config.refresh_cookie_name,
+        "/api/auth",
+        secure,
+    );
+    expire_cookie(
+        response_headers,
+        &config.ws_ticket_cookie_name,
+        normalize_cookie_path(&config.ws_ticket_cookie_path),
+        secure,
+    );
 }
 
 pub(crate) fn internal_canonical(
@@ -247,10 +257,11 @@ pub(crate) fn append_cookie(
     Ok(())
 }
 
-pub(crate) fn expire_cookie(headers: &mut HeaderMap, name: &str, secure: bool) {
+pub(crate) fn expire_cookie(headers: &mut HeaderMap, name: &str, path: &str, secure: bool) {
     let secure_attr = if secure { "; Secure" } else { "" };
     if let Ok(value) = HeaderValue::from_str(&format!(
-        "{name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax{secure_attr}"
+        "{name}=; Max-Age=0; Path={}; HttpOnly; SameSite=Lax{secure_attr}",
+        normalize_cookie_path(path)
     )) {
         headers.append(header::SET_COOKIE, value);
     }
@@ -280,13 +291,21 @@ pub(crate) fn resolve_cookie_secure(config: &AppConfig, request_headers: &Header
         .as_str()
     {
         "true" => true,
-        "auto" => request_headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.eq_ignore_ascii_case("https"))
-            .unwrap_or(false),
+        "auto" => {
+            let forwarded_https = request_headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+            forwarded_https || !crate::config::is_local_dev_or_test()
+        }
         _ => false,
     }
+}
+
+pub(crate) fn is_browser_request(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::ORIGIN)
+        || headers.contains_key("sec-fetch-site")
+        || headers.contains_key("sec-fetch-mode")
 }
 
 pub(crate) fn normalize_text(raw: Option<&str>) -> Option<String> {

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Set
 
+from .sync_config import SYNC_EXCLUDED_NAMES, SYNC_EXCLUDED_PATTERNS
+
 
 @dataclass
 class SyncStats:
@@ -74,10 +76,13 @@ def sync_directories(
             stats.copied += 1
         else:
             # File exists - check if it needs updating
-            source_mtime = source_file.stat().st_mtime
-            target_mtime = target_file.stat().st_mtime
+            source_stat = source_file.stat()
+            target_stat = target_file.stat()
 
-            if source_mtime > target_mtime:
+            if (
+                source_stat.st_mtime_ns != target_stat.st_mtime_ns
+                or source_stat.st_size != target_stat.st_size
+            ):
                 # Source is newer - update
                 if dry_run:
                     print(f"[DRY-RUN] Would update: {relative_path}")
@@ -94,7 +99,11 @@ def sync_directories(
         for target_file in target.rglob("*"):
             if target_file.is_file():
                 relative_path = target_file.relative_to(target)
-                target_files.add(relative_path)
+                # Generated/cache paths are intentionally absent from the
+                # source set. Preserve them in build/work instead of treating
+                # them as stale source files (and avoid Windows Gradle locks).
+                if not _should_ignore(relative_path, ignore_set):
+                    target_files.add(relative_path)
 
         # Find files to delete
         files_to_delete = target_files - source_files
@@ -115,7 +124,7 @@ def sync_directories(
 
     # Clean up empty directories in target
     if delete and not dry_run:
-        _clean_empty_dirs(target, verbose)
+        _clean_empty_dirs(target, target, ignore_set, verbose)
 
     return stats
 
@@ -158,7 +167,12 @@ def _matches_pattern(path_str: str, pattern: str) -> bool:
         return path_str == pattern
 
 
-def _clean_empty_dirs(directory: Path, verbose: bool) -> None:
+def _clean_empty_dirs(
+    directory: Path,
+    root: Path,
+    ignore_patterns: Set[str],
+    verbose: bool,
+) -> None:
     """Recursively remove empty directories."""
     if not directory.is_dir():
         return
@@ -166,7 +180,9 @@ def _clean_empty_dirs(directory: Path, verbose: bool) -> None:
     # Process children first
     for child in list(directory.iterdir()):
         if child.is_dir():
-            _clean_empty_dirs(child, verbose)
+            if _should_ignore(child.relative_to(root), ignore_patterns):
+                continue
+            _clean_empty_dirs(child, root, ignore_patterns, verbose)
 
             # Check if directory is now empty
             try:
@@ -178,6 +194,64 @@ def _clean_empty_dirs(directory: Path, verbose: bool) -> None:
                 pass
 
 
+def _derive_ignore_patterns() -> list[str]:
+    """Derive sync ignore patterns from sync_config.
+
+    Directory names are suffixed with '/' so _should_ignore treats them as
+    directory patterns; file names are kept as exact patterns.  File patterns
+    from SYNC_EXCLUDED_PATTERNS are included as-is.
+    """
+    patterns: list[str] = []
+    # Treat well-known directory names as directory patterns.  Some names can
+    # legitimately appear as files (e.g. 'build'), but they are overwhelmingly
+    # directories in this project; flagging them conservatively is safe because
+    # sync ignores the whole directory when copying.
+    directory_names = {
+        "target",
+        ".dart_tool",
+        "build",
+        "ephemeral",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".pytest_cache",
+        ".cache",
+        "coverage",
+        "logs",
+    }
+    for name in sorted(SYNC_EXCLUDED_NAMES):
+        if name in directory_names:
+            patterns.append(f"{name}/")
+        else:
+            patterns.append(name)
+    patterns.extend(SYNC_EXCLUDED_PATTERNS)
+    # VCS metadata must never be copied.
+    patterns.append(".git/")
+    return patterns
+
+
+_COMMON_IGNORE_PATTERNS: list[str] = _derive_ignore_patterns()
+
+
+def sync_source_tree(
+    source: Path,
+    target: Path,
+    *,
+    verbose: bool = False,
+    dry_run: bool = False,
+) -> SyncStats:
+    """Sync a source tree while preserving ignored build/cache directories."""
+    return sync_directories(
+        source,
+        target,
+        ignore_patterns=_COMMON_IGNORE_PATTERNS,
+        delete=True,
+        verbose=verbose,
+        dry_run=dry_run,
+    )
+
+
 def sync_rust_source(
     source: Path,
     target: Path,
@@ -185,23 +259,8 @@ def sync_rust_source(
     verbose: bool = False,
     dry_run: bool = False,
 ) -> SyncStats:
-    """Sync Rust source code with appropriate ignore patterns."""
-    ignore_patterns = [
-        "target/",
-        "*.pdb",
-        "*.rlib",
-        "*.lib",
-        ".git/",
-    ]
-
-    return sync_directories(
-        source,
-        target,
-        ignore_patterns=ignore_patterns,
-        delete=True,
-        verbose=verbose,
-        dry_run=dry_run,
-    )
+    """Sync Rust source code with common build-artifact exclusions."""
+    return sync_source_tree(source, target, verbose=verbose, dry_run=dry_run)
 
 
 def sync_flutter_source(
@@ -211,22 +270,11 @@ def sync_flutter_source(
     verbose: bool = False,
     dry_run: bool = False,
 ) -> SyncStats:
-    """Sync Flutter source code with appropriate ignore patterns."""
-    ignore_patterns = [
-        ".dart_tool/",
-        ".packages",
-        ".flutter-plugins",
-        ".flutter-plugins-dependencies",
-        "pubspec.lock",
-        "build/",
-        ".git/",
-        "*.iml",
-    ]
-
+    """Sync Flutter source code with common build-artifact exclusions."""
     return sync_directories(
         source,
         target,
-        ignore_patterns=ignore_patterns,
+        ignore_patterns=_COMMON_IGNORE_PATTERNS,
         delete=True,
         verbose=verbose,
         dry_run=dry_run,
@@ -240,19 +288,11 @@ def sync_spring_ai_source(
     verbose: bool = False,
     dry_run: bool = False,
 ) -> SyncStats:
-    """Sync Spring AI source code with appropriate ignore patterns."""
-    ignore_patterns = [
-        "target/",
-        "*.class",
-        "*.jar",
-        ".mvn/",
-        ".git/",
-    ]
-
+    """Sync Spring AI source code with common build-artifact exclusions."""
     return sync_directories(
         source,
         target,
-        ignore_patterns=ignore_patterns,
+        ignore_patterns=_COMMON_IGNORE_PATTERNS,
         delete=True,
         verbose=verbose,
         dry_run=dry_run,

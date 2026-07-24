@@ -1,0 +1,172 @@
+name: Commercial Candidate Gate
+
+on:
+  push:
+    branches:
+      - "release/**"
+  workflow_dispatch:
+    inputs:
+      sit_api_base_url:
+        description: Real SIT API base URL (HTTPS)
+        type: string
+        required: true
+      sit_ws_base_url:
+        description: Real SIT WebSocket base URL (WSS)
+        type: string
+        required: true
+      sit_endpoint_id:
+        description: Stable non-secret SIT endpoint identifier
+        type: string
+        required: true
+      app_name:
+        description: Approved Windows product display name
+        type: string
+        required: true
+      publisher:
+        description: Approved Windows publisher/company name
+        type: string
+        required: true
+      windows_app_id:
+        description: Stable Inno Setup product UUID
+        type: string
+        required: true
+      windows_aumid:
+        description: Stable Windows AppUserModelID
+        type: string
+        required: true
+      toast_activator_guid:
+        description: Stable Windows Toast activator UUID
+        type: string
+        required: true
+      uri_scheme:
+        description: Approved lowercase client URI scheme
+        type: string
+        required: true
+      window_policy:
+        description: Explicit exit/tray-on-close/tray-on-close-and-minimize policy
+        type: string
+        required: true
+      appium_version:
+        description: Approved Appium server version provisioned on the runner
+        type: string
+        required: true
+        default: 3.5.2
+      novawindows_version:
+        description: Approved NovaWindows driver version provisioned on the runner
+        type: string
+        required: true
+      manage_sit:
+        description: Start the repository SIT profile before UI testing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.95.0"
+  FLUTTER_VERSION: "3.44.0"
+  PYTHON_VERSION: "3.12.10"
+  IM_CLIENT_API_BASE_URL: ${{ inputs.sit_api_base_url || vars.IM_SIT_API_BASE_URL }}
+  IM_CLIENT_WS_BASE_URL: ${{ inputs.sit_ws_base_url || vars.IM_SIT_WS_BASE_URL }}
+  IM_CLIENT_ENDPOINT_ID: ${{ inputs.sit_endpoint_id || vars.IM_SIT_ENDPOINT_ID }}
+  IM_CLIENT_APP_NAME: ${{ inputs.app_name || vars.IM_CLIENT_APP_NAME }}
+  IM_CLIENT_PUBLISHER: ${{ inputs.publisher || vars.IM_CLIENT_PUBLISHER }}
+  IM_CLIENT_WINDOWS_APP_ID: ${{ inputs.windows_app_id || vars.IM_CLIENT_WINDOWS_APP_ID }}
+  IM_CLIENT_WINDOWS_AUMID: ${{ inputs.windows_aumid || vars.IM_CLIENT_WINDOWS_AUMID }}
+  IM_CLIENT_TOAST_ACTIVATOR_GUID: ${{ inputs.toast_activator_guid || vars.IM_CLIENT_TOAST_ACTIVATOR_GUID }}
+  IM_CLIENT_URI_SCHEME: ${{ inputs.uri_scheme || vars.IM_CLIENT_URI_SCHEME }}
+  IM_CLIENT_WINDOW_POLICY: ${{ inputs.window_policy || vars.IM_CLIENT_WINDOW_POLICY }}
+  IM_CLIENT_TRACE_ID: cc-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  commercial-web-windows-e2e:
+    name: commercial-web-windows-e2e
+    runs-on: [self-hosted, Windows, X64, im-commercial-ui]
+    environment: commercial-candidate
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned Python UI drivers
+        shell: pwsh
+        run: |
+          python -m pip install -r scripts/requirements.txt
+          python -m pip install -r tests/e2e/requirements-web-windows.txt
+          python -m playwright install chromium
+
+      - name: Preflight commercial runner and production signing
+        shell: pwsh
+        run: |
+          python scripts/imctl.py clean source-pollution
+          python scripts/imctl.py doctor
+          if (-not (Test-Path 'build/runtime/secrets/windows-signing.env')) {
+            throw 'The dedicated runner has no pre-provisioned production signing configuration.'
+          }
+          if (-not $env:IM_CLIENT_API_BASE_URL.StartsWith('https://')) {
+            throw 'SIT API URL must use HTTPS.'
+          }
+          if (-not $env:IM_CLIENT_WS_BASE_URL.StartsWith('wss://')) {
+            throw 'SIT WebSocket URL must use WSS.'
+          }
+
+      - name: Build production-signed SIT clients
+        shell: pwsh
+        run: |
+          python scripts/imctl.py --profile sit build
+          python scripts/imctl.py --profile sit package desktop --no-install
+
+      - name: Run real Web and installed Windows UI matrix
+        shell: pwsh
+        env:
+          IM_UI_E2E_API_BASE_URL: ${{ inputs.sit_api_base_url || vars.IM_SIT_API_BASE_URL }}
+          IM_UI_E2E_WS_BASE_URL: ${{ inputs.sit_ws_base_url || vars.IM_SIT_WS_BASE_URL }}
+          IM_UI_E2E_WEB_DIST: ${{ github.workspace }}\build\dist\flutter\web
+          IM_UI_E2E_USERNAME_A: e2e_web_${{ github.run_id }}_${{ github.run_attempt }}
+          IM_UI_E2E_PASSWORD_A: ${{ secrets.IM_UI_E2E_PASSWORD_A }}
+          IM_UI_E2E_USERNAME_B: e2e_windows_${{ github.run_id }}_${{ github.run_attempt }}
+          IM_UI_E2E_PASSWORD_B: ${{ secrets.IM_UI_E2E_PASSWORD_B }}
+          IM_UI_E2E_RUN_ID: cc-${{ github.run_id }}-${{ github.run_attempt }}
+          IM_UI_E2E_APP_NAME: ${{ inputs.app_name || vars.IM_CLIENT_APP_NAME }}
+          IM_UI_E2E_APPIUM_VERSION: ${{ inputs.appium_version || vars.IM_UI_E2E_APPIUM_VERSION }}
+          IM_UI_E2E_NOVA_VERSION: ${{ inputs.novawindows_version || vars.IM_UI_E2E_NOVA_VERSION }}
+          IM_UI_E2E_MANAGE_SIT: ${{ inputs.manage_sit == true && '1' || '0' }}
+        run: |
+          $installer = Get-ChildItem -LiteralPath 'build/dist/packages/windows' -Filter '*-setup.exe' | Select-Object -Single
+          if ($null -eq $installer) { throw 'Exactly one Windows installer is required.' }
+          $testFile = Join-Path $PWD 'build/runtime/e2e/web-windows-commercial/probe.bin'
+          New-Item -ItemType Directory -Force -Path (Split-Path $testFile) | Out-Null
+          [IO.File]::WriteAllBytes($testFile, [byte[]](0..255))
+          $env:IM_UI_E2E_WINDOWS_INSTALLER = $installer.FullName
+          $env:IM_UI_E2E_TEST_FILE = $testFile
+          python tests/test.py web-windows-e2e
+
+      - name: Upload commercial gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: commercial-web-windows-e2e-${{ github.sha }}
+          path: |
+            build/reports/e2e/web-windows-commercial/
+            build/reports/gates/test-web-windows-e2e.*
+            build/dist/packages/windows/*.exe.json
+            build/dist/flutter/web/build-metadata.json
+          if-no-files-found: error
+          retention-days: 30

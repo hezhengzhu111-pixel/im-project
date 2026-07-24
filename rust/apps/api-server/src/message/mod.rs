@@ -145,6 +145,35 @@ mod tests {
     }
 
     #[test]
+    fn private_e2ee_batch_accepts_sender_other_device_envelope(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let peer_envelope = rust_e2ee_envelope_for_tests();
+        let mut own_envelope = rust_e2ee_envelope_for_tests();
+        own_envelope.recipient_user_id = Some("1".to_string());
+        own_envelope.recipient_device_id = Some("desktop-sender-copy".to_string());
+        let mut request = private_request_with_e2ee_envelope(peer_envelope.clone());
+        request.e2ee_envelope = None;
+        request.e2ee_envelopes = Some(vec![
+            PrivateDeviceEnvelopeRequest {
+                recipient_user_id: 2,
+                recipient_device_id: "mobile-recipient".to_string(),
+                envelope: peer_envelope,
+            },
+            PrivateDeviceEnvelopeRequest {
+                recipient_user_id: 1,
+                recipient_device_id: "desktop-sender-copy".to_string(),
+                envelope: own_envelope,
+            },
+        ]);
+
+        let normalized = private_e2ee_envelopes_from_request(&request, 1, 2)?;
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(normalized[1].recipient_user_id, 1);
+        assert_eq!(normalized[1].recipient_device_id, "desktop-sender-copy");
+        Ok(())
+    }
+
+    #[test]
     fn private_e2ee_batch_rejects_duplicate_recipient_device() {
         let envelope = rust_e2ee_envelope_for_tests();
         let mut request = private_request_with_e2ee_envelope(envelope.clone());

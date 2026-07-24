@@ -65,6 +65,7 @@ pub(crate) struct ChangePasswordRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CodeTargetRequest {
+    #[serde(alias = "phone", alias = "email")]
     pub(crate) target: String,
 }
 

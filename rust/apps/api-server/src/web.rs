@@ -1,4 +1,4 @@
-use crate::auth::{identity_from_headers, is_gateway_whitelist};
+use crate::auth::{active_identity_from_headers, is_gateway_whitelist};
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::route;
@@ -9,7 +9,7 @@ use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{middleware, Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use im_common::auth::{sign_gateway_headers, Identity};
 use redis::aio::ConnectionManager;
@@ -45,7 +45,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
-        .merge(routes::api_routes())
+        .merge(routes::api_routes().layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::require_active_access_token,
+        )))
         .route("/websocket/:user_id", get(websocket_proxy))
         .fallback(proxy)
         .with_state(state)
@@ -71,7 +74,7 @@ async fn websocket_proxy(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    let identity = match identity_from_headers(&headers, &state.config) {
+    let identity = match active_identity_from_headers(&state, &headers).await {
         Ok(identity) => identity,
         Err(error) => {
             match identity_from_ws_ticket(&state, &user_id, query_ticket.as_deref()).await {
@@ -118,12 +121,10 @@ async fn identity_from_ws_ticket(
 
     let payload: Option<String> = {
         let mut redis = state.redis_manager.clone();
-        redis::Script::new(
-            "local payload = redis.call('GET', KEYS[1]); if not payload then return nil end; redis.call('DEL', KEYS[1]); return payload",
-        )
-        .key(format!("{}{}", WS_TICKET_KEY_PREFIX, ticket))
-        .invoke_async(&mut redis)
-        .await?
+        redis::cmd("GET")
+            .arg(format!("{}{}", WS_TICKET_KEY_PREFIX, ticket))
+            .query_async(&mut redis)
+            .await?
     };
     let Some(payload) = payload else {
         return Err(AppError::Unauthorized(
@@ -333,7 +334,7 @@ async fn proxy(
     let identity = if is_gateway_whitelist(path) {
         None
     } else {
-        Some(identity_from_headers(&headers, &state.config)?)
+        Some(active_identity_from_headers(&state, &headers).await?)
     };
     let (base, rewrite) = route_target(&state.config, path)
         .ok_or_else(|| AppError::NotFound(format!("no route for {path}")))?;

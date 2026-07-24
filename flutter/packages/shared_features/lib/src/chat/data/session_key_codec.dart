@@ -2,7 +2,7 @@ import 'package:im_core/core.dart';
 
 /// Pure functions for session key computation and normalization.
 ///
-/// This module extracts all session key logic from [ChatNotifierWithOutbox]
+/// This module centralizes session-key logic used by the shared chat notifier
 /// into testable, stateless functions. No Riverpod, no StateNotifier, no
 /// side effects — just key computation.
 class SessionKeyCodec {

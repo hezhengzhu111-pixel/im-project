@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:im_core/core.dart';
 import 'package:im_web/features/auth/domain/auth_status.dart';
 import 'package:im_web/features/auth/presentation/auth_provider.dart';
-import 'package:im_web/features/chat/presentation/chat_provider.dart';
+import 'package:im_shared_features/chat.dart';
 
 import '../../helpers/fakes.dart';
 

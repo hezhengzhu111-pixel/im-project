@@ -1,18 +1,19 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:im_shared_features/e2ee.dart';
 
-/// Mobile implementation of [E2eeSessionStore] using [SharedPreferences].
-///
-/// Stores E2EE ratchet session states as v3 envelope JSON strings.
-// TODO(security): Move E2EE session state to secure storage or encrypted envelope.
-/// Mirrors the web IndexedDB implementation but uses platform-appropriate
-/// persistent key-value storage.
+/// Mobile implementation backed by Android Keystore / iOS Keychain.
 class MobileSessionStore implements E2eeSessionStore {
-  late SharedPreferences _prefs;
+  static const _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions.defaultOptions,
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
 
   static const _sessionStateEnvelopeVersion = 3;
   static const _sessionStateAlgorithm = 'rust-x25519-x3dh-dr-v1';
@@ -20,7 +21,15 @@ class MobileSessionStore implements E2eeSessionStore {
 
   @override
   Future<void> init() async {
-    _prefs = await SharedPreferences.getInstance();
+    // Deliberately discard legacy plaintext ratchet state. Re-establishing a
+    // session is safer than migrating secret chain keys through app memory and
+    // retaining recoverable plaintext in preferences/backups.
+    final preferences = await SharedPreferences.getInstance();
+    for (final key in preferences.getKeys()) {
+      if (key.startsWith(_kPrefix)) {
+        await preferences.remove(key);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -67,7 +76,10 @@ class MobileSessionStore implements E2eeSessionStore {
       'direction': direction,
     };
 
-    await _prefs.setString('$_kPrefix$sessionId', jsonEncode(envelope));
+    await _storage.write(
+      key: '$_kPrefix$sessionId',
+      value: jsonEncode(envelope),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -81,7 +93,7 @@ class MobileSessionStore implements E2eeSessionStore {
     required String remoteUserId,
     required String remoteDeviceId,
   }) async {
-    final raw = _prefs.getString('$_kPrefix$sessionId');
+    final raw = await _storage.read(key: '$_kPrefix$sessionId');
     if (raw == null) return null;
 
     try {
@@ -125,7 +137,7 @@ class MobileSessionStore implements E2eeSessionStore {
     required String sessionId,
     required String localDeviceId,
   }) async {
-    final raw = _prefs.getString('$_kPrefix$sessionId');
+    final raw = await _storage.read(key: '$_kPrefix$sessionId');
     if (raw == null) return null;
 
     try {
@@ -162,22 +174,22 @@ class MobileSessionStore implements E2eeSessionStore {
 
   @override
   Future<void> deleteSession(String sessionId) async {
-    await _prefs.remove('$_kPrefix$sessionId');
+    await _storage.delete(key: '$_kPrefix$sessionId');
   }
 
   @override
   Future<void> clearAll() async {
-    final keys = _prefs.getKeys();
-    for (final key in keys) {
+    final values = await _storage.readAll();
+    for (final key in values.keys) {
       if (key.startsWith(_kPrefix)) {
-        await _prefs.remove(key);
+        await _storage.delete(key: key);
       }
     }
   }
 
   @override
   void dispose() {
-    // SharedPreferences does not require explicit disposal.
+    // Platform secure storage does not require explicit disposal.
   }
 
   // ---------------------------------------------------------------------------

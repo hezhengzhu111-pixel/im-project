@@ -10,7 +10,7 @@ services:
       TZ: Asia/Shanghai
       MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD}"
     ports:
-      - "${MYSQL_PORT:-3306}:3306"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - sql_init_file:/docker-entrypoint-initdb.d/01-init_all.sql:ro
@@ -53,7 +53,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -80,7 +80,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_GROUP_HOT_PORT:-6383}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_GROUP_HOT_PORT:-6383}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -107,7 +107,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_GROUP_HOT_PORT_2:-6386}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_GROUP_HOT_PORT_2:-6386}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -134,7 +134,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_GROUP_HOT_PORT_3:-6389}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_GROUP_HOT_PORT_3:-6389}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -161,7 +161,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_GROUP_HOT_PORT_4:-6390}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_GROUP_HOT_PORT_4:-6390}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -188,7 +188,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_PRIVATE_HOT_PORT:-6384}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PRIVATE_HOT_PORT:-6384}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -215,7 +215,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_PRIVATE_HOT_PORT_2:-6385}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PRIVATE_HOT_PORT_2:-6385}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -242,7 +242,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_PRIVATE_HOT_PORT_3:-6387}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PRIVATE_HOT_PORT_3:-6387}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -269,7 +269,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD}"
     ports:
-      - "${REDIS_PRIVATE_HOT_PORT_4:-6388}:6379"
+      - "${IM_MIDDLEWARE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PRIVATE_HOT_PORT_4:-6388}:6379"
     ulimits:
       nofile:
         soft: 200000
@@ -311,19 +311,21 @@ services:
         condition: service_healthy
     environment:
       TZ: Asia/Shanghai
+      APP_ENV: "${APP_ENV:-local}"
+      IM_ENV: "${IM_ENV:-local}"
       IM_SERVER_RS_PORT: "8083"
-      REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      IM_ROUTE_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
+      REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      IM_ROUTE_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
       IM_AUTH_SERVICE_URL: "${IM_AUTH_SERVICE_URL:-http://im-api-server:8082}"
       IM_GROUP_SERVICE_URL: "${IM_GROUP_SERVICE_URL:-http://127.0.0.1:9}"
-      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET:-im-internal-secret-im-internal-secret-im-internal-secret-im}"
-      IM_GATEWAY_AUTH_SECRET: "${IM_GATEWAY_AUTH_SECRET:-im-gateway-auth-secret-im-gateway-auth-secret-im-gateway-auth-secret}"
+      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET}"
+      IM_GATEWAY_AUTH_SECRET: "${IM_GATEWAY_AUTH_SECRET}"
       IM_INSTANCE_ID: "${IM_INSTANCE_ID:-im-server:8083}"
       IM_INTERNAL_HTTP_URL: "${IM_INTERNAL_HTTP_URL:-http://im-server:8083}"
       IM_INTERNAL_WS_URL: "${IM_INTERNAL_WS_URL:-ws://im-server:8083}"
       IM_WEBSOCKET_OUTBOUND_QUEUE_SIZE: "${IM_WEBSOCKET_OUTBOUND_QUEUE_SIZE:-1024}"
     ports:
-      - "${IM_SERVER_PORT:-8083}:8083"
+      - "${IM_INTERNAL_BIND_ADDRESS:-127.0.0.1}:${IM_SERVER_PORT:-8083}:8083"
     ulimits:
       nofile:
         soft: 200000
@@ -360,24 +362,26 @@ services:
         condition: service_started
     environment:
       TZ: Asia/Shanghai
+      APP_ENV: "${APP_ENV:-local}"
+      IM_ENV: "${IM_ENV:-local}"
       RUST_LOG: "${API_SERVER_RUST_LOG:-api_server_rs=info,im_observe=info,tower_http=warn,sqlx::query=off}"
       API_SERVER_RS_PORT: "8082"
-      MYSQL_URL: "mysql://root:${MYSQL_ROOT_PASSWORD}@im-mysql:3306/service_message_service_db"
-      REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      IM_CACHE_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      IM_HOT_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis-private-hot:6379/0"
-      IM_PRIVATE_HOT_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis-private-hot:6379/0"
-      IM_PRIVATE_HOT_REDIS_URLS: "${IM_PRIVATE_HOT_REDIS_URLS:-redis://:${REDIS_PASSWORD}@im-redis-private-hot:6379/0}"
-      IM_GROUP_HOT_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis-group-hot:6379/0"
-      IM_GROUP_HOT_REDIS_URLS: "${IM_GROUP_HOT_REDIS_URLS:-redis://:${REDIS_PASSWORD}@im-redis-group-hot:6379/0}"
-      IM_PRIVATE_EVENT_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      IM_GROUP_EVENT_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      IM_ROUTE_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
-      JWT_SECRET: "${JWT_SECRET:-im-access-secret-im-access-secret-im-access-secret-im-access-secret}"
-      AUTH_REFRESH_SECRET: "${AUTH_REFRESH_SECRET:-im-refresh-secret-im-refresh-secret-im-refresh-secret-im-refresh-secret}"
+      MYSQL_URL: "mysql://${APP_DB_USERNAME:-im_app}:${APP_DB_PASSWORD}@im-mysql:3306/service_message_service_db"
+      REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      IM_CACHE_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      IM_HOT_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis-private-hot:6379/0"
+      IM_PRIVATE_HOT_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis-private-hot:6379/0"
+      IM_PRIVATE_HOT_REDIS_URLS: "${IM_PRIVATE_HOT_REDIS_URLS:-redis://default:${REDIS_PASSWORD}@im-redis-private-hot:6379/0}"
+      IM_GROUP_HOT_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis-group-hot:6379/0"
+      IM_GROUP_HOT_REDIS_URLS: "${IM_GROUP_HOT_REDIS_URLS:-redis://default:${REDIS_PASSWORD}@im-redis-group-hot:6379/0}"
+      IM_PRIVATE_EVENT_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      IM_GROUP_EVENT_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      IM_ROUTE_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
+      JWT_SECRET: "${JWT_SECRET}"
+      AUTH_REFRESH_SECRET: "${AUTH_REFRESH_SECRET}"
       AUTH_WS_TICKET_TTL_SECONDS: "${AUTH_WS_TICKET_TTL_SECONDS:-120}"
-      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET:-im-internal-secret-im-internal-secret-im-internal-secret-im}"
-      IM_GATEWAY_AUTH_SECRET: "${IM_GATEWAY_AUTH_SECRET:-im-gateway-auth-secret-im-gateway-auth-secret-im-gateway-auth-secret}"
+      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET}"
+      IM_GATEWAY_AUTH_SECRET: "${IM_GATEWAY_AUTH_SECRET}"
       IM_AUTH_SERVICE_URL: "${IM_AUTH_SERVICE_URL:-http://im-api-server:8082}"
       IM_USER_SERVICE_URL: "${IM_USER_SERVICE_URL:-http://127.0.0.1:9}"
       IM_GROUP_SERVICE_URL: "${IM_GROUP_SERVICE_URL:-http://127.0.0.1:9}"
@@ -409,8 +413,11 @@ services:
       IM_AI_ENCRYPTION_KEY: "${IM_AI_ENCRYPTION_KEY}"
       IM_AI_SPRING_URL: "${IM_AI_SPRING_URL:-http://im-spring-ai:8080}"
       IM_AI_TASK_STREAM_KEY: "${IM_AI_TASK_STREAM_KEY:-im:ai:tasks}"
+      IM_VERIFICATION_SMS_WEBHOOK_URL: "${IM_VERIFICATION_SMS_WEBHOOK_URL:-}"
+      IM_VERIFICATION_EMAIL_WEBHOOK_URL: "${IM_VERIFICATION_EMAIL_WEBHOOK_URL:-}"
+      IM_VERIFICATION_PROVIDER_TOKEN: "${IM_VERIFICATION_PROVIDER_TOKEN:-}"
     ports:
-      - "${GATEWAY_PORT:-8082}:8082"
+      - "${IM_PUBLIC_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8082}:8082"
     ulimits:
       nofile:
         soft: 200000
@@ -441,7 +448,7 @@ services:
     environment:
       TZ: Asia/Shanghai
     ports:
-      - "${FRONTEND_PORT:-80}:80"
+      - "${IM_PUBLIC_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-80}:80"
     ulimits:
       nofile:
         soft: 200000
@@ -474,28 +481,35 @@ services:
         condition: service_started
     environment:
       TZ: Asia/Shanghai
+      APP_ENV: "${APP_ENV:-local}"
+      IM_ENV: "${IM_ENV:-local}"
       RUST_LOG: "${ADMIN_SERVER_RUST_LOG:-info}"
       # Server
+      # Bind on all container interfaces so the host-side 127.0.0.1 port mapping below works.
+      # The admin console is still only reachable from the host's localhost via the mapping.
+      ADMIN_ENV: "${ADMIN_ENV:-local}"
+      ADMIN_BIND_ADDR: "${ADMIN_BIND_ADDR:-0.0.0.0}"
       ADMIN_SERVER_PORT: "9090"
+      ADMIN_ALLOWED_ORIGINS: "${ADMIN_ALLOWED_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:80,http://localhost}"
       # Direct database connections (read-only queries)
-      ADMIN_USER_DB_URL: "mysql://root:${MYSQL_ROOT_PASSWORD}@im-mysql:3306/service_user_service_db"
-      ADMIN_GROUP_DB_URL: "mysql://root:${MYSQL_ROOT_PASSWORD}@im-mysql:3306/service_group_service_db"
-      ADMIN_FILE_DB_URL: "mysql://root:${MYSQL_ROOT_PASSWORD}@im-mysql:3306/service_file_service_db"
-      ADMIN_IM_SERVER_DB_URL: "mysql://root:${MYSQL_ROOT_PASSWORD}@im-mysql:3306/service_im_server_db"
+      ADMIN_USER_DB_URL: "mysql://${ADMIN_DB_USERNAME:-im_admin_reader}:${ADMIN_DB_PASSWORD}@im-mysql:3306/service_user_service_db"
+      ADMIN_GROUP_DB_URL: "mysql://${ADMIN_DB_USERNAME:-im_admin_reader}:${ADMIN_DB_PASSWORD}@im-mysql:3306/service_group_service_db"
+      ADMIN_FILE_DB_URL: "mysql://${ADMIN_DB_USERNAME:-im_admin_reader}:${ADMIN_DB_PASSWORD}@im-mysql:3306/service_file_service_db"
+      ADMIN_IM_SERVER_DB_URL: "mysql://${ADMIN_DB_USERNAME:-im_admin_reader}:${ADMIN_DB_PASSWORD}@im-mysql:3306/service_im_server_db"
       ADMIN_DB_MAX_CONNECTIONS: "${ADMIN_DB_MAX_CONNECTIONS:-16}"
       # Redis (shared with im-server for route registry)
-      ADMIN_REDIS_URL: "redis://:${REDIS_PASSWORD}@im-redis:6379/0"
+      ADMIN_REDIS_URL: "redis://default:${REDIS_PASSWORD}@im-redis:6379/0"
       ADMIN_ROUTE_USERS_KEY: "im:route:users"
       ADMIN_SERVER_REGISTRY_KEY_PREFIX: "im:server:"
       # JWT for local Spring Boot authentication
-      ADMIN_JWT_SECRET: "${ADMIN_JWT_SECRET:-admin-jwt-secret-admin-jwt-secret-admin-jwt-secret-admin-jwt}"
+      ADMIN_JWT_SECRET: "${ADMIN_JWT_SECRET}"
       # Forward write operations to api-server
       ADMIN_API_SERVER_URL: "http://im-api-server:8082"
       ADMIN_IM_SERVER_URL: "http://im-server:8083"
       # Internal signature for api-server calls
-      ADMIN_INTERNAL_SECRET: "${IM_INTERNAL_SECRET:-im-internal-secret-im-internal-secret-im-internal-secret-im}"
+      ADMIN_INTERNAL_SECRET: "${IM_INTERNAL_SECRET}"
     ports:
-      - "${ADMIN_SERVER_PORT:-9090}:9090"
+      - "127.0.0.1:${ADMIN_SERVER_PORT:-9090}:9090"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
       interval: 30s
@@ -517,14 +531,20 @@ services:
         condition: service_healthy
     environment:
       TZ: Asia/Shanghai
+      APP_ENV: "${APP_ENV:-local}"
+      IM_ENV: "${IM_ENV:-local}"
       REDIS_HOST: im-redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
       IM_API_SERVER_URL: http://im-api-server:8082
-      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET:-im-internal-secret-im-internal-secret-im-internal-secret-im}"
+      IM_INTERNAL_SECRET: "${IM_INTERNAL_SECRET}"
+      IM_AI_ENCRYPTION_KEY: "${IM_AI_ENCRYPTION_KEY}"
+      IM_AI_STORAGE_BASE_DIR: "/data/im-files"
       spring.ai.openai.api-key: placeholder
     ports:
-      - "${SPRING_AI_PORT:-8084}:8080"
+      - "${IM_INTERNAL_BIND_ADDRESS:-127.0.0.1}:${SPRING_AI_PORT:-8084}:8080"
+    volumes:
+      - im_files:/data/im-files:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 30s
@@ -536,5 +556,5 @@ services:
 
 networks:
   im-network:
-    name: "${GLOBAL_DOCKER_NETWORK:-im-network}"
+    name: "${GLOBAL_DOCKER_NETWORK:-${COMPOSE_PROJECT_NAME:-sit}-im-network}"
     driver: bridge

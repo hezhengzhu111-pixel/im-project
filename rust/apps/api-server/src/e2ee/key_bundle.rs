@@ -44,6 +44,23 @@ pub(crate) async fn upload_bundle(
 
     let mut tx = state.db.begin().await?;
 
+    // A revoked identifier is permanently retired. Allowing an upsert to
+    // reactivate it would let stale local storage undo a remote revocation.
+    let existing_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM service_user_service_db.e2ee_devices \
+         WHERE user_id = ? AND device_id = ? FOR UPDATE",
+    )
+    .bind(user_id)
+    .bind(device_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing_status.as_deref() == Some("deleted") {
+        tx.rollback().await.ok();
+        return Err(AppError::Conflict(
+            "device identifier has been revoked; register a new device identifier".to_string(),
+        ));
+    }
+
     // 幂等 upsert 设备记录
     sqlx::query(
         r#"INSERT INTO service_user_service_db.e2ee_devices
@@ -94,12 +111,7 @@ pub(crate) async fn upload_bundle(
 
     // 批量插入新的一次性预密钥（含签名）
     for entry in &request.one_time_pre_keys {
-        let signature = signatures_by_id.get(&entry.id).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "missing signature for one_time_pre_key id={}",
-                entry.id
-            ))
-        })?;
+        let signature = signatures_by_id.get(&entry.id);
         sqlx::query(
             r#"INSERT INTO service_user_service_db.e2ee_one_time_pre_keys
                (user_id, device_id, pre_key, pre_key_id, consumed, pre_key_signature)
@@ -489,12 +501,21 @@ pub(crate) async fn refill_opk(
 
     let mut tx = state.db.begin().await?;
     for entry in &request.one_time_pre_keys {
-        let signature = signatures_by_id.get(&entry.id).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "missing signature for one_time_pre_key id={}",
-                entry.id
-            ))
-        })?;
+        let already_used: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM service_user_service_db.e2ee_one_time_pre_keys \
+             WHERE user_id = ? AND device_id = ? AND pre_key_id = ?",
+        )
+        .bind(identity.user_id)
+        .bind(&request.device_id)
+        .bind(entry.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if already_used != 0 {
+            return Err(AppError::Conflict(
+                "one_time_pre_key id was already used for this device".to_string(),
+            ));
+        }
+        let signature = signatures_by_id.get(&entry.id);
         sqlx::query(
             r#"INSERT INTO service_user_service_db.e2ee_one_time_pre_keys
                (user_id, device_id, pre_key, pre_key_id, consumed, pre_key_signature)

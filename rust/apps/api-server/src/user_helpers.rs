@@ -6,7 +6,6 @@ use axum::body::Bytes;
 use axum::http::header;
 use axum::Json;
 use im_common::api::ApiResponse;
-use redis::AsyncCommands;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{MySqlPool, Row};
@@ -198,7 +197,10 @@ pub(crate) fn generate_verification_code() -> String {
 }
 
 pub(crate) fn verification_code_key(user_id: i64, kind: &str, target: &str) -> String {
-    format!("im:code:{user_id}:{kind}:{target}")
+    format!(
+        "im:code:{user_id}:{kind}:{}",
+        crate::auth_api::sha256_hex(target.trim())
+    )
 }
 
 pub(crate) async fn verify_and_consume_code(
@@ -208,23 +210,25 @@ pub(crate) async fn verify_and_consume_code(
     target: &str,
     code: &str,
 ) -> Result<(), AppError> {
+    let target = target.trim();
     let key = verification_code_key(user_id, kind, target);
+    let attempts_key = format!("{key}:attempts");
+    let expected =
+        crate::auth_api::sha256_hex(&format!("{user_id}:{kind}:{}:{}", target, code.trim()));
     let mut redis = state.redis_manager.clone();
-    let stored: redis::RedisResult<Option<String>> = redis.get(&key).await;
-    match stored {
-        Ok(Some(stored_code)) if stored_code == code => {
-            let _: redis::RedisResult<()> = redis.del(&key).await;
-            Ok(())
-        }
-        Ok(_) => Err(AppError::BadRequest(
+    let verified: i32 = redis::cmd("EVAL")
+        .arg("local v=redis.call('GET',KEYS[1]); if not v then return -1 end; if v==ARGV[1] then redis.call('DEL',KEYS[1]); redis.call('DEL',KEYS[2]); return 1 end; local n=redis.call('INCR',KEYS[2]); if n==1 then redis.call('EXPIRE',KEYS[2],300) end; if n>=5 then redis.call('DEL',KEYS[1]) end; return 0")
+        .arg(2)
+        .arg(&key)
+        .arg(attempts_key)
+        .arg(expected)
+        .query_async(&mut redis)
+        .await?;
+    match verified {
+        1 => Ok(()),
+        _ => Err(AppError::BadRequest(
             "verification code is incorrect or expired".to_string(),
         )),
-        Err(error) => {
-            tracing::warn!(error = %error, user_id, kind, target, "redis error during code verification");
-            Err(AppError::BadRequest(
-                "verification code is incorrect or expired".to_string(),
-            ))
-        }
     }
 }
 

@@ -6,6 +6,7 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
 use im_common::keys;
+use redis::AsyncCommands;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -19,7 +20,15 @@ pub async fn subscribe(
     State(state): State<AppState>,
     Path(task_id): Path<i64>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let _identity = identity_from_headers(&headers, &state.config)?;
+    let identity = identity_from_headers(&headers, &state.config)?;
+    let owner: Option<i64> = state
+        .redis_manager
+        .clone()
+        .get(format!("im:ai:task:owner:{task_id}"))
+        .await?;
+    if owner != Some(identity.user_id) {
+        return Err(AppError::NotFound("AI task not found".to_string()));
+    }
     let channel = keys::ai_stream_channel(task_id);
     let redis_url = state.config.cache_redis_url.clone();
 

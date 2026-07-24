@@ -1,0 +1,45 @@
+services:
+  deploy-console:
+    build:
+      context: ../..
+      dockerfile: deploy/console/Dockerfile
+    image: im-project/deploy-console:local
+    user: "${DEPLOY_CONSOLE_RUNTIME_USER:-deploy-console}"
+    restart: unless-stopped
+    environment:
+      DEPLOY_CONSOLE_PORT: "${DEPLOY_CONSOLE_PORT:-8099}"
+      DEPLOY_CONSOLE_TOKEN: "${DEPLOY_CONSOLE_TOKEN:?DEPLOY_CONSOLE_TOKEN is required}"
+      DEPLOY_RUNNER_TOKEN: "${DEPLOY_RUNNER_TOKEN:?DEPLOY_RUNNER_TOKEN is required}"
+      IM_DEPLOY_WORKSPACE: /workspace
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      HOME: /tmp
+      DOCKER_CONFIG: /tmp/.docker
+    ports:
+      - "127.0.0.1:${DEPLOY_CONSOLE_PORT:-8099}:${DEPLOY_CONSOLE_PORT:-8099}"
+    volumes:
+      # The container receives reports/artifacts only. Source and Docker socket
+      # remain exclusively on the authenticated Windows host runner.
+      - ../../build:/workspace/build:ro
+      - ../../build/logs/deploy-console:/workspace/build/logs/deploy-console
+      - ../../build/reports/deploy-console:/workspace/build/reports/deploy-console
+      - ../../build/runtime/deploy-console/settings:/workspace/build/runtime/deploy-console/settings
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:' + os.environ['DEPLOY_CONSOLE_PORT'] + '/healthz', timeout=3).read()
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

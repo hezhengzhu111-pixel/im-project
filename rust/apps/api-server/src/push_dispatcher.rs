@@ -89,22 +89,49 @@ fn connect_and_consume(
         )?;
         let mut ack_ids = Vec::with_capacity(events.len());
         for event_message in events {
-            match serde_json::from_str::<ImEvent>(&event_message.payload) {
-                Ok(event) => {
-                    if let Err(error) = handle.block_on(dispatch_event(
-                        &config,
-                        &db,
-                        &http,
-                        &mut route_redis,
-                        &mut route_cache,
-                        event,
-                    )) {
-                        tracing::warn!(error = %error, stream_id = %event_message.stream_id, "dispatch event failed");
+            let outcome = match serde_json::from_str::<ImEvent>(&event_message.payload) {
+                Ok(event) => handle.block_on(dispatch_event(
+                    &config,
+                    &db,
+                    &http,
+                    &mut route_redis,
+                    &mut route_cache,
+                    event,
+                )),
+                Err(error) => {
+                    redis_streams::dead_letter(
+                        &mut event_redis,
+                        &stream_key,
+                        &group_id,
+                        &event_message,
+                        &format!("invalid event json: {error}"),
+                        1,
+                    )?;
+                    Ok(())
+                }
+            };
+            match outcome {
+                Ok(()) => {
+                    redis_streams::clear_failure(
+                        &mut event_redis,
+                        &stream_key,
+                        &event_message.stream_id,
+                    )?;
+                    ack_ids.push(event_message.stream_id);
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, stream_id = %event_message.stream_id, "dispatch event failed; leaving event pending for retry");
+                    if redis_streams::record_failure(
+                        &mut event_redis,
+                        &stream_key,
+                        &group_id,
+                        &event_message,
+                        &error.to_string(),
+                    )? {
+                        ack_ids.push(event_message.stream_id);
                     }
                 }
-                Err(error) => tracing::warn!(error = %error, "skip invalid push event json"),
             }
-            ack_ids.push(event_message.stream_id);
         }
         redis_streams::ack(&mut event_redis, &stream_key, &group_id, &ack_ids)?;
     }
@@ -187,12 +214,19 @@ async fn dispatch_event(
             });
         }
     }
+    let mut first_error = None;
     while let Some(result) = pending.next().await {
         if let Err(error) = result {
             tracing::warn!(error = %error, "internal websocket batch push failed");
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
         }
     }
-    Ok(())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 async fn build_push(
